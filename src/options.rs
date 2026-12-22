@@ -51,6 +51,8 @@ pub enum OptionId {
     ShowGamePosition,
     /// Move overflowing text in the top title strip only.
     ScrollTitleStrip,
+    /// Pace of automatic horizontal text scrolling.
+    TextScrollSpeed,
     /// Which typeface the interface is set in.
     Font,
     /// Which named palette from the themes folder is on, if any.
@@ -58,6 +60,7 @@ pub enum OptionId {
     ShowArt,
     /// Improve low-line artwork and logos with an area filter.
     CrtSmoothing,
+    HdmiSmoothing,
     /// A Degauss mask or general MiSTer video preset, never both at once.
     VideoPreset,
     /// Correct game artwork for the physical aspect ratio of a display
@@ -65,6 +68,7 @@ pub enum OptionId {
     ArtworkScale,
     ShowHidden,
     ShowEmpty,
+    HideMissingArcadeRoms,
     /// Show the group holding the cores that are not games.
     ShowOther,
     /// Show the group holding the test and measurement cores.
@@ -77,6 +81,7 @@ pub enum OptionId {
     ShowUnstable,
     ShowScripts,
     ShowExplore,
+    AiGuides,
     /// Preferred installed variant for ordinary game launches.
     CorePreference,
     /// Preferred available source for systems left on Automatic.
@@ -91,6 +96,7 @@ pub enum OptionId {
     ShowBar,
     /// Read the card again into the written-down copy of it.
     RebuildCache,
+    CatalogueUpdate,
     /// Open ScreenScraper for every supported system on the card.
     ScrapeAll,
     /// Gather favourites at the top of a folder.
@@ -122,6 +128,7 @@ pub enum OptionId {
     Screensaver,
     /// Whether the screensaver's pictured game can be launched.
     AttractMode,
+    AttractCoverOnly,
     /// Offer an immediate Attract Mode entry in the general menu.
     AttractModeMenu,
     /// How quickly the screensaver strip moves, independently of idle time.
@@ -163,9 +170,11 @@ pub const OPTIONS: &[OptionId] = &[
     OptionId::FolderBrackets,
     OptionId::ShowGamePosition,
     OptionId::ScrollTitleStrip,
+    OptionId::TextScrollSpeed,
     OptionId::Font,
     OptionId::ShowArt,
     OptionId::CrtSmoothing,
+    OptionId::HdmiSmoothing,
     OptionId::VideoPreset,
     OptionId::ArtworkScale,
     OptionId::ShowBar,
@@ -186,7 +195,9 @@ pub const OPTIONS: &[OptionId] = &[
     OptionId::ShowUnstable,
     OptionId::ShowScripts,
     OptionId::ShowExplore,
+    OptionId::AiGuides,
     OptionId::ShowEmpty,
+    OptionId::HideMissingArcadeRoms,
     OptionId::ShowHidden,
     OptionId::ResetHidden,
     OptionId::Spacer,
@@ -198,10 +209,12 @@ pub const OPTIONS: &[OptionId] = &[
     OptionId::Spacer,
     OptionId::Screensaver,
     OptionId::AttractMode,
+    OptionId::AttractCoverOnly,
     OptionId::AttractModeMenu,
     OptionId::ScreensaverSpeed,
     OptionId::RebuildCache,
     OptionId::ScrapeAll,
+    OptionId::CatalogueUpdate,
     OptionId::Spacer,
     OptionId::Advanced,
 ];
@@ -315,13 +328,16 @@ impl OptionsPage {
                 OptionId::FolderBrackets,
                 OptionId::ShowGamePosition,
                 OptionId::ScrollTitleStrip,
+                OptionId::TextScrollSpeed,
                 OptionId::Font,
                 OptionId::ShowArt,
                 OptionId::CrtSmoothing,
+                OptionId::HdmiSmoothing,
                 OptionId::ArtworkScale,
                 OptionId::ShowBar,
                 OptionId::Screensaver,
                 OptionId::AttractMode,
+                OptionId::AttractCoverOnly,
                 OptionId::AttractModeMenu,
                 OptionId::ScreensaverSpeed,
             ],
@@ -341,11 +357,14 @@ impl OptionsPage {
                 OptionId::ShowUnstable,
                 OptionId::ShowScripts,
                 OptionId::ShowExplore,
+                OptionId::AiGuides,
                 OptionId::ShowEmpty,
+                OptionId::HideMissingArcadeRoms,
                 OptionId::ShowHidden,
                 OptionId::ResetHidden,
                 OptionId::RebuildCache,
                 OptionId::ScrapeAll,
+                OptionId::CatalogueUpdate,
             ],
             Self::Display => &[
                 OptionId::VideoPreset,
@@ -395,14 +414,17 @@ impl OptionId {
             OptionId::FolderBrackets => "Folder Brackets",
             OptionId::ShowGamePosition => "Game Total/Position",
             OptionId::ScrollTitleStrip => "Scrolling Title Strip",
+            OptionId::TextScrollSpeed => "Text Scroll Speed",
             OptionId::Font => "Text",
             OptionId::Theme => "Theme",
             OptionId::ShowArt => "Artwork",
             OptionId::CrtSmoothing => "CRT Image Smoothing",
+            OptionId::HdmiSmoothing => "HDMI Image Smoothing",
             OptionId::VideoPreset => "Video Effects",
             OptionId::ArtworkScale => "Artwork Scale Factor",
             OptionId::ShowHidden => "Show What You Hid",
             OptionId::ShowEmpty => "Show Systems with No Games",
+            OptionId::HideMissingArcadeRoms => "Hide Arcade Games with Missing ROMs",
             OptionId::ShowOther => "Show Other Folder",
             OptionId::ShowUtility => "Show Utility Folder",
             OptionId::ShowCores => "Show Cores",
@@ -410,6 +432,8 @@ impl OptionId {
             OptionId::ShowUnstable => "Show Unstable Folder",
             OptionId::ShowScripts => "Show Scripts Folder",
             OptionId::ShowExplore => "Show Explore Games",
+            OptionId::AiGuides => crate::ai_guides::NAME,
+            OptionId::CatalogueUpdate => "Check for System Catalogue Updates",
             OptionId::CorePreference => "Core Preference",
             OptionId::AutomaticDataSource => "Automatic Data Source",
             OptionId::DefaultArtworkPack => "Default Artwork Pack",
@@ -437,6 +461,7 @@ impl OptionId {
             OptionId::ShiftY => "Screen Position, Up and Down",
             OptionId::Screensaver => "Screensaver",
             OptionId::AttractMode => "Attract Mode",
+            OptionId::AttractCoverOnly => "Attract Mode Cover Only",
             OptionId::AttractModeMenu => "Show Attract Mode on Home",
             OptionId::ScreensaverSpeed => "Screensaver Speed",
             OptionId::Advanced => "Developer",
@@ -500,6 +525,9 @@ impl OptionId {
             OptionId::ScrollTitleStrip => {
                 "Scroll long names in the top title strip. Off keeps them still and shortens them to fit; game-list text is unchanged."
             }
+            OptionId::TextScrollSpeed => {
+                "How fast long text moves sideways. 3 is Normal. Held directions still use Navigation's Scroll Speed."
+            }
             OptionId::Font => {
                 "Choose Smooth or Pixel text. Smooth 2 and Pixel 2 use bolder lettering. PuHui shows Simplified Chinese names (12/26px)."
             }
@@ -509,6 +537,9 @@ impl OptionId {
             OptionId::ShowArt => "Show or hide library artwork. Manual-match previews remain available.",
             OptionId::CrtSmoothing => {
                 "Smooth artwork and logos at 240p/288p. Off restores the faster original scaling; higher-resolution modes are unchanged."
+            }
+            OptionId::HdmiSmoothing => {
+                "Smooth artwork and logos at higher resolutions. Off is faster. HDMI mirroring a CRT uses CRT Image Smoothing."
             }
             OptionId::VideoPreset => {
                 "Choose Off, a Degauss mask, or a general MiSTer video preset. Effects apply only while Degauss is open."
@@ -522,6 +553,7 @@ impl OptionId {
             OptionId::ShowEmpty => {
                 "Show systems and folders with no games. Manually hidden items stay hidden."
             }
+            OptionId::HideMissingArcadeRoms => "Hide top-level Arcade games whose required ROM ZIP is missing. Rebuild the Arcade list after changing ROMs. Subfolders are unchanged.",
             OptionId::ShowOther => "Show the Other category and its installed cores.",
             OptionId::ShowUtility => "Show the Utility category for test patterns and measurement cores.",
             OptionId::ShowCores => {
@@ -533,6 +565,8 @@ impl OptionId {
             OptionId::ShowUnstable => "Show the Unstable category for nightly core builds.",
             OptionId::ShowScripts => "Show Scripts on Home. Run installed scripts and return to Degauss when they finish.",
             OptionId::ShowExplore => "Show Explore Games on Home. Search across indexed systems without scanning game folders.",
+            OptionId::AiGuides => "Ask about your installed games using your own OpenAI or Claude API key.",
+            OptionId::CatalogueUpdate => "Check for newer compatible system definitions. This does not update cores or change a custom catalogue.",
             OptionId::CorePreference => "Choose the preferred core when standard and RetroAchievements versions are both installed.",
             OptionId::AutomaticDataSource => {
                 "Choose which available source systems left on Automatic try first when they are entered."
@@ -591,6 +625,9 @@ impl OptionId {
             }
             OptionId::AttractModeMenu => {
                 "Add Attract Mode to Home for immediate start, independent of the idle screensaver."
+            }
+            OptionId::AttractCoverOnly => {
+                "Show only the scrolling pictures in Attract Mode. Launch and system controls still work."
             }
             OptionId::ScreensaverSpeed => {
                 "Move the screensaver pictures at Normal, 2x or 4x speed. This does not change when it starts."

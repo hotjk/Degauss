@@ -3,7 +3,7 @@
 use super::*;
 use crate::cache;
 
-fn command(app: &mut App, value: JsonValue) -> JsonValue {
+pub(super) fn command(app: &mut App, value: JsonValue) -> JsonValue {
     let command = serde_json::from_value(value).unwrap();
     match app.web_command(command) {
         Ok(WebReply::Json(value)) => value,
@@ -15,7 +15,7 @@ fn edit(app: &mut App, mut value: JsonValue) -> JsonValue {
     value["revision"] = json!(app.web_revision());
     command(app, value)
 }
-fn completed(app: &mut App, value: JsonValue) -> JsonValue {
+pub(super) fn completed(app: &mut App, value: JsonValue) -> JsonValue {
     let Some(id) = value["job"].as_u64() else {
         return value;
     };
@@ -31,6 +31,136 @@ fn completed(app: &mut App, value: JsonValue) -> JsonValue {
         assert!(Instant::now() < deadline, "Web job did not finish");
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+pub(super) fn arcade_rom_visibility(parent: &Path, window: Rc<MinimalSoftwareWindow>) {
+    let root = parent.join("arcade-rom-visibility");
+    let games = root.join("_Arcade");
+    let organized = games.join("_Organized");
+    std::fs::create_dir_all(&organized).unwrap();
+    let descriptor = r#"<misterromdescription><rbf>Fixture</rbf><rom index="0" zip="example.zip"><part name="a.bin"/></rom></misterromdescription>"#;
+    std::fs::write(games.join("Missing.mra"), descriptor).unwrap();
+    std::fs::write(organized.join("Same.mra"), descriptor).unwrap();
+    std::fs::write(
+        games.join("Embedded.mra"),
+        "<misterromdescription><rom><part>00</part></rom></misterromdescription>",
+    )
+    .unwrap();
+    std::fs::write(games.join("Uncertain.mra"), "<broken").unwrap();
+    let mut app = unopened_fixture_app_with_systems(
+        &root,
+        window,
+        Settings::default(),
+        &["Arcade"],
+        "_Arcade",
+    );
+    app.config
+        .game_roots
+        .insert(0, root.to_string_lossy().into_owned());
+    app.open_system_by_index(0);
+    app.leave_splash();
+    app.finish_background_work_for_headless();
+    app.message = None;
+    let place = Place::Dir(games.clone());
+    let has_missing = |app: &mut App| {
+        app.listing(&place)
+            .unwrap()
+            .iter()
+            .any(|r| r.name.starts_with("Missing"))
+    };
+    let web_names = |app: &mut App| {
+        let job = command(app, json!({"action":"browse","system":"Arcade"}));
+        completed(app, job)["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert!(has_missing(&mut app));
+    assert!(web_names(&mut app).iter().any(|n| n.starts_with("Missing")));
+    // An existing installation has an ordinary Arcade index without the
+    // new auxiliary file. Cancelling the first check must leave it Off.
+    let sidecar = app.cache_dir.join(crate::arcade_roms::FILE);
+    if sidecar.exists() {
+        std::fs::remove_file(&sidecar).unwrap();
+    }
+    let toggle = OptionId::HideMissingArcadeRoms;
+    app.screen = Screen::Options;
+    // A settled Options screen must show a failed enable without a second input.
+    let systems = std::mem::take(&mut app.all_systems);
+    app.dirty = false;
+    app.adjust_option_value(toggle, 1);
+    assert_eq!(
+        app.message.take().as_deref(),
+        Some("No Arcade library is available to check.")
+    );
+    assert!(app.dirty, "the missing-library error must request a redraw");
+    app.all_systems = systems;
+    std::fs::write(&sidecar, b"not an index").unwrap();
+    let read_error = crate::arcade_roms::read(&app.cache_dir)
+        .unwrap_err()
+        .to_string();
+    app.dirty = false;
+    app.adjust_option_value(toggle, 1);
+    assert_eq!(app.message.take().as_deref(), Some(read_error.as_str()));
+    assert!(app.dirty, "the index read error must request a redraw");
+    assert!(!app.settings.hide_missing_arcade_roms.unwrap_or(false));
+    std::fs::remove_file(&sidecar).unwrap();
+    app.adjust_option_value(toggle, 1);
+    assert!(app.enabling_arcade_rom_filter && app.build.is_some());
+    app.cancel_index();
+    app.finish_background_work_for_headless();
+    assert!(!app.settings.hide_missing_arcade_roms.unwrap_or(false));
+    app.handle(Action::Quit);
+    assert_eq!(app.screen, Screen::Options);
+    // A failed cache write must not look like a successful web option change.
+    let failed = edit(
+        &mut app,
+        json!({"action":"option-adjust","option":"HideMissingArcadeRoms","delta":1}),
+    );
+    let saved = root.join("saved-index");
+    std::fs::rename(&app.cache_dir, &saved).unwrap();
+    std::fs::write(&app.cache_dir, b"not a directory").unwrap();
+    app.finish_background_work_for_headless();
+    let job = command(&mut app, json!({"action":"job","id":failed["job"]}));
+    assert_eq!(job["state"], "failed");
+    assert_eq!(job["error"]["code"], "index");
+    assert!(!app.settings.hide_missing_arcade_roms.unwrap_or(false));
+    std::fs::remove_file(&app.cache_dir).unwrap();
+    std::fs::rename(saved, &app.cache_dir).unwrap();
+    app.handle(Action::Quit);
+    let started = edit(
+        &mut app,
+        json!({"action":"option-adjust","option":"HideMissingArcadeRoms","delta":1}),
+    );
+    assert!(started["job"].is_number());
+    app.finish_background_work_for_headless();
+    completed(&mut app, started);
+    assert_eq!(
+        Settings::load(&app.settings_path)
+            .unwrap()
+            .hide_missing_arcade_roms,
+        Some(true)
+    );
+    assert!(!has_missing(&mut app));
+    let names = web_names(&mut app);
+    assert!(!names.iter().any(|n| n.starts_with("Missing")));
+    assert!(names.iter().any(|n| n.starts_with("Embedded")));
+    assert!(names.iter().any(|n| n.starts_with("Uncertain")));
+    assert!(app
+        .listing(&Place::Dir(organized))
+        .unwrap()
+        .iter()
+        .any(|r| r.name.starts_with("Same")));
+    app.adjust_option_value(toggle, -1);
+    assert!(app.build.is_none() && has_missing(&mut app));
+    assert!(web_names(&mut app).iter().any(|n| n.starts_with("Missing")));
+    assert_eq!(
+        std::fs::read_to_string(games.join("Missing.mra")).unwrap(),
+        descriptor
+    );
+    app.ui.hide().unwrap();
 }
 
 pub(super) fn run(parent: &Path, window: Rc<MinimalSoftwareWindow>) {
@@ -150,6 +280,25 @@ pub(super) fn run(parent: &Path, window: Rc<MinimalSoftwareWindow>) {
         game,
         "Repeated information keeps the complete description and artwork"
     );
+    assert!(game.get("similar_question").is_none(), "AI is opt-in");
+    let original_ai = app.settings.ai_enabled.replace(true);
+    let initial = command(&mut app, json!({"action":"game","id":id}));
+    let details = completed(&mut app, initial);
+    assert_eq!(
+        details["similar_question"],
+        "Explore games like Example Game in this library, and explain the connections."
+    );
+    assert!(
+        app.ai.job.is_none(),
+        "Reading game details must not generate a guide"
+    );
+    app.kiosk_locked = true;
+    let initial = command(&mut app, json!({"action":"game","id":id}));
+    assert!(completed(&mut app, initial)
+        .get("similar_question")
+        .is_none());
+    app.kiosk_locked = false;
+    app.settings.ai_enabled = original_ai;
     edit(
         &mut app,
         json!({"action":"home-edit","edit":{"operation":"folder","name":"Personal"}}),
@@ -175,6 +324,28 @@ pub(super) fn run(parent: &Path, window: Rc<MinimalSoftwareWindow>) {
         &mut app,
         json!({"action":"view-assign","target":target,"view":""}),
     );
+    assert!(command(&mut app, json!({"action":"views","target":target}))["current"].is_null());
+    let split = json!({
+        "name": "Stacked arcade library",
+        "template": "stacked-split",
+        "panels": ["list", "artwork", "full-information"],
+        "columns": 30,
+        "rows": 55
+    });
+    edit(&mut app, json!({"action":"view-save","definition":split}));
+    let views = command(&mut app, json!({"action":"views","target":target}));
+    let (split_id, saved) = views["items"].as_object().unwrap().iter().next().unwrap();
+    assert_eq!(*saved, split);
+    let split_key = format!("custom:{split_id}");
+    edit(
+        &mut app,
+        json!({"action":"view-assign","target":target,"view":split_key}),
+    );
+    assert_eq!(
+        command(&mut app, json!({"action":"views","target":target}))["current"],
+        split_key
+    );
+    edit(&mut app, json!({"action":"view-delete","id":split_id}));
     assert!(command(&mut app, json!({"action":"views","target":target}))["current"].is_null());
     for (category, system, place) in [
         (crate::explore::NAME, crate::explore::STATE_ID, "explore"),
@@ -375,6 +546,86 @@ pub(super) fn run(parent: &Path, window: Rc<MinimalSoftwareWindow>) {
                 json!([{"letter":"E","offset":0}])
             }
         );
+    }
+    // The browser may already hold both the public Explore row and its last
+    // system read when another process installs a replacement system index.
+    {
+        let dir = app.cache_dir.clone();
+        let publish = || {
+            let library = browse::Library::open(&config).unwrap();
+            let data = cache::build_system_checked(&library, &mut Vec::new()).unwrap();
+            let mut index = cache::load_index(&dir).unwrap_or_default();
+            index
+                .systems
+                .insert("NES".into(), data.summary(&library.start()));
+            cache::save_system_with_index(&dir, cache::CacheKind::Gamelist, "NES", &data, &index)
+                .unwrap();
+        };
+        for (refresh_explore, untrackable) in [(false, false), (true, false), (false, true)] {
+            publish();
+            let marker = dir.join("explore-catalogue.generation");
+            if untrackable {
+                std::fs::create_dir(&marker).unwrap();
+            }
+            let at = cache::system_path(&dir, "NES");
+            let before = at.metadata().unwrap();
+            let read = command(&mut app, json!({"action":"browse","system":"NES"}));
+            let rows = completed(&mut app, read);
+            assert_eq!(marker.is_file(), !untrackable);
+            assert!(
+                !dir.join("explore-catalogue.bin").exists(),
+                "browsing a system must not build the shared list"
+            );
+            let old_id = rows["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["name"] == "Second.nes")
+                .unwrap()["id"]
+                .clone();
+            let read = command(
+                &mut app,
+                json!({"action":"explore","query":{"system":"NES"}}),
+            );
+            assert_eq!(completed(&mut app, read)["total"], 2);
+            let read = command(&mut app, json!({"action":"game","id":old_id}));
+            assert_eq!(completed(&mut app, read)["name"], "Second.nes");
+
+            std::fs::rename(games.join("Second.nes"), games.join("Fourth.nes")).unwrap();
+            publish();
+            std::fs::File::options()
+                .write(true)
+                .open(&at)
+                .unwrap()
+                .set_modified(before.modified().unwrap())
+                .unwrap();
+            assert_eq!(before.len(), at.metadata().unwrap().len());
+            if refresh_explore {
+                let read = command(
+                    &mut app,
+                    json!({"action":"explore","query":{"system":"NES","title":"Fourth"}}),
+                );
+                assert_eq!(completed(&mut app, read)["items"][0]["name"], "Fourth.nes");
+            }
+            let read = command(&mut app, json!({"action":"game","id":old_id}));
+            let job = read["job"].as_u64().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while app.web.jobs[&job]["state"] == "running" {
+                assert!(Instant::now() < deadline);
+                app.poll_web_jobs();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(app.web.jobs[&job]["state"], "failed");
+            assert!(app.web.jobs[&job]["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("no longer in the system index"));
+            std::fs::rename(games.join("Fourth.nes"), games.join("Second.nes")).unwrap();
+            publish();
+            if untrackable {
+                std::fs::remove_dir(marker).unwrap();
+            }
+        }
     }
     let mut history = crate::history::History::default();
     for (system, name) in [
@@ -612,6 +863,18 @@ fn native_web_compatibility(app: &mut App, root: &Path) {
     )
     .unwrap();
     app.web.upload_job = Some((u64::MAX, "".into(), "".into(), upload));
+    let before = app.web_revision();
+    let original_key =
+        crate::ai_guides::key(app.ai_dir(), crate::ai_guides::Provider::Claude).unwrap();
+    if app
+        .ai_save_key(crate::ai_guides::Provider::Claude, "temporary-test-value")
+        .is_ok()
+        || app.web_revision() != before
+        || crate::ai_guides::key(app.ai_dir(), crate::ai_guides::Provider::Claude).unwrap()
+            != original_key
+    {
+        failures.push("A key edit during artwork import invalidated its settings revision");
+    }
     for action in [Action::Quit, Action::Accept] {
         app.message = Some(question.into());
         app.handle(action);

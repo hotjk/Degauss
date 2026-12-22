@@ -307,6 +307,42 @@ impl SystemConfig {
             return false;
         };
         let ext = ext.to_ascii_lowercase();
+        // N-Gage firmware profiles keep C: and PMM next to playable MMC images.
+        if ext == "vhd" && Self::is_ngage_drive(path) && self.is_ngage() {
+            return false;
+        }
+        if self.is_sc3000()
+            && path.file_name().is_some_and(|name| {
+                ["boot0.rom", "boot1.rom", "blank_tape_15min.bit"]
+                    .iter()
+                    .any(|reserved| name.eq_ignore_ascii_case(reserved))
+            })
+        {
+            return false;
+        }
+        if ext == "bin" && self.is_pasopia7() && Self::is_blank_rampac(path) {
+            return false;
+        }
+        if ext == "cas"
+            && path
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("blank_tape_64k.cas"))
+            && self.is_svi328()
+        {
+            return false;
+        }
+        if matches!(ext.as_str(), "rom" | "vhd" | "cas")
+            && path.file_name().is_some_and(|name| {
+                let uses =
+                    |core| crate::systems::undated_core_stem(&self.rbf).eq_ignore_ascii_case(core);
+                (name.eq_ignore_ascii_case("boot.rom")
+                    && (uses("_Computer/EXL100") || uses("_Console/Odyssey2")))
+                    || (name.eq_ignore_ascii_case("boot0.vhd") && uses("_Computer/XL1200"))
+                    || (name.eq_ignore_ascii_case("Blank tape.cas") && uses("_Computer/P2000T"))
+            })
+        {
+            return false;
+        }
         if self.setname.as_deref() == Some("Atari2600") && ext == "bin" {
             let roots = std::iter::once(self.path.as_str())
                 .chain(self.extra_paths.iter().map(String::as_str))
@@ -328,6 +364,83 @@ impl SystemConfig {
             }
         }
         self.extensions.iter().any(|e| e.eq_ignore_ascii_case(&ext))
+    }
+
+    pub(crate) fn is_sc3000(&self) -> bool {
+        crate::systems::undated_core_stem(&self.rbf).eq_ignore_ascii_case("_Computer/SC3000")
+    }
+
+    pub(crate) fn is_svi328(&self) -> bool {
+        Self::svi328_core(&self.rbf)
+    }
+    pub(crate) fn svi328_core(rbf: &str) -> bool {
+        // A pinned build in the SV-328 family uses the same hardware geometry.
+        crate::systems::undated_core_stem(rbf).eq_ignore_ascii_case("_Computer/Svi328")
+    }
+    pub(crate) fn is_pasopia7(&self) -> bool {
+        Self::pasopia7_core(&self.rbf)
+    }
+    pub(crate) fn pasopia7_core(rbf: &str) -> bool {
+        Path::new(crate::systems::undated_core_stem(rbf))
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("Pasopia7"))
+    }
+    fn is_blank_rampac(path: &Path) -> bool {
+        path.file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("RAMPAC_blank.bin"))
+    }
+    pub(crate) fn is_ngage(&self) -> bool {
+        crate::systems::undated_core_stem(&self.rbf).eq_ignore_ascii_case("_Console/NGage")
+    }
+    fn is_ngage_drive(path: &Path) -> bool {
+        path.file_name().is_some_and(|name| {
+            ["boot0.vhd", "boot1.vhd", "c.vhd", "pmm.vhd"]
+                .iter()
+                .any(|reserved| name.eq_ignore_ascii_case(reserved))
+        })
+    }
+    /// Older indexes can predate the exclusions for these support files.
+    pub(crate) fn remove_cached_support_files(&self, rows: &mut Vec<crate::browse::Row>) {
+        use crate::browse::{Kind, Launch};
+        let reserved: fn(&Path) -> bool = if self.is_pasopia7() {
+            Self::is_blank_rampac
+        } else if self.is_ngage() {
+            Self::is_ngage_drive
+        } else {
+            return;
+        };
+        rows.retain(|row| !matches!(&row.kind, Kind::Play(Launch::File(path)) if reserved(path)));
+    }
+
+    pub fn is_svi_disk(&self, path: &Path) -> bool {
+        path.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("dsk"))
+            && self.is_svi328()
+    }
+
+    pub fn accepts_sized(&self, path: &Path, bytes: u64) -> bool {
+        self.accepts(path) && (!self.is_svi_disk(path) || Self::svi_disk_size(bytes))
+    }
+
+    pub fn svi_disk_size(bytes: u64) -> bool {
+        matches!(bytes, 172_032 | 346_112)
+    }
+
+    pub fn accepts_fs_file(&self, path: &Path) -> Result<bool> {
+        if !self.accepts(path) {
+            return Ok(false);
+        }
+        if self.is_svi_disk(path) {
+            let size = match std::fs::metadata(path) {
+                Ok(metadata) => metadata.len(),
+                // Match the browser's existing handling of dangling links and
+                // entries removed between the directory read and this check.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(error) => return Err(DegaussError::io("SV-328 disk size", path, error)),
+            };
+            return Ok(Self::svi_disk_size(size));
+        }
+        Ok(true)
     }
 
     /// The launch rule covering a file, if the config declares one.
@@ -512,23 +625,7 @@ impl Config {
         };
         let merged = Self::with_overrides(&text, &user_text, &user_path).and_then(|config| {
             if let Some(table) = table {
-                if !config.core_overrides.is_empty() || !config.library_folders.is_empty() {
-                    let table = crate::systems::with_core_overrides(
-                        table,
-                        &config.core_overrides,
-                        &user_path,
-                    )?;
-                    if !config.library_folders.is_empty() {
-                        let table =
-                            crate::systems::prepare_table(table, Path::new(&config.menu_root))?;
-                        crate::systems::with_library_folders(
-                            &table,
-                            &config.library_folders,
-                            Path::new(&config.menu_root),
-                            &user_path,
-                        )?;
-                    }
-                }
+                config.validate_catalogue_overrides(table, &user_path)?;
             }
             Ok(config)
         });
@@ -542,6 +639,22 @@ impl Config {
                 Ok(base)
             }
         }
+    }
+
+    pub(crate) fn validate_catalogue_overrides(
+        &self,
+        table: &[crate::systems::SystemDef],
+        origin: &Path,
+    ) -> Result<()> {
+        if !self.core_overrides.is_empty() || !self.library_folders.is_empty() {
+            let table = crate::systems::with_core_overrides(table, &self.core_overrides, origin)?;
+            if !self.library_folders.is_empty() {
+                let root = Path::new(&self.menu_root);
+                let table = crate::systems::prepare_table(table, root)?;
+                crate::systems::with_library_folders(&table, &self.library_folders, root, origin)?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn with_overrides(base: &str, overrides: &str, origin: &Path) -> Result<Self> {
@@ -582,6 +695,12 @@ impl Config {
                 },
             )
         })?;
+        let mut overrides: toml::Value = overrides;
+        // Owned by the prompt editor, not a global setting. A bad prompt
+        // should be reported when opened without disabling library overrides.
+        if let Some(t) = overrides.as_table_mut() {
+            t.remove("ai_prompts");
+        }
         merge(&mut value, overrides);
         let config: Self = value
             .try_into()

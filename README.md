@@ -16,32 +16,33 @@ Degauss plays nice with the standard MiSTer setup, folders and scripts, instead 
 
 1. **Blazing-fast browsing** through large collections, with nothing left running while you play.
 2. **Your existing MiSTer library, as it is**, including SD, external storage and ZIP games that do not need unpacking.
-3. **Six built-in views**, with a different view for each system or folder if you want.
-4. **Layouts Designer** lets you choose a template, arrange list, artwork and information panels, and save your own named layouts.
-5. **Folder Options** save rotation, folder position and game-name display per library or Favourites folder, independently of global defaults.
-6. **Artwork and full game information** from existing files and artwork packs, with a global pack-type default and per-system choices, or Degauss's built-in scrapers.
-7. **Libretro Integration** adds an optional, account-free source for game information, screenshots, box art and title screens alongside ScreenScraper.
-8. **Themes** with an on-device editor, font choices and custom system images.
-9. **Home Editor** lets you reorder Home entries and choose which ones to show or hide.
-10. **Custom Folders & Collections** group games, systems and folders your way, keeping filtered searches as reusable collections, with names and custom images.
-11. **Made for CRTs and HDMI**, with smoother CRT artwork, screen-alignment controls and a rotatable interface for vertical displays.
-12. **Optional HDMI CRT effects** for the interface, including scanlines and shadow masks.
-13. **Games Explorer** optionally searches across your library, combines filters and follows metadata links, alongside shared favourites, Last Played and random picks.
-14. **Attract Mode** showcases your collection and lets you switch systems or launch the pictured game.
-15. **Expanded Core Updates** shows installed cores, available updates and What's New, with latest-first sorting and cached browsing while refreshing.
-16. **Core choice per system or game**, including installed RetroAchievements, Unstable and Dual SDRAM builds.
-17. **Startup and guest controls** offer optional last-game startup with cancellation and PIN-protected kiosk mode.
-18. **Fits into MiSTer**: configured controllers work straight away, with a controller tester, optional Degauss-only mappings and a five-second controller hold to return from games. Run installed scripts through MiSTer's native terminal or use Zaparoo Core launches.
-19. **Web Access** optionally brings your library, artwork, organisation, settings and launches to a phone or computer, with five independent browser views, HTTP or HTTPS, a password and a documented API.
+3. **Web Access** optionally brings your library, artwork, organisation, settings and launches to a phone or computer, with five independent browser views, HTTP or HTTPS, a password and a documented API.
+4. **[Discover with AI](#discover-with-ai-create-and-add-an-api-key)**: ask about your installed games, find something similar to a favourite or try an unexpected pick. Browse the answers with artwork and launch straight from MiSTer or the web.
+5. **Six built-in views**, with a different view for each system or folder if you want.
+6. **Layouts Designer** lets you choose a template, arrange list, artwork and information panels, and save your own named layouts.
+7. **Folder Options** save rotation, folder position and game-name display per library or Favourites folder, with optional custom folder images.
+8. **Artwork and full game information** from existing files and artwork packs, with a global pack-type default and per-system choices, or Degauss's built-in scrapers.
+9. **Libretro Integration** adds an optional, account-free source for game information, screenshots, box art and title screens alongside ScreenScraper.
+10. **Themes** with an on-device editor, font choices and custom system images.
+11. **Home Editor** lets you reorder Home entries and choose which ones to show or hide.
+12. **Custom Folders & Collections** group games, systems and folders your way, keeping filtered searches as reusable collections, with names and custom images.
+13. **Made for CRTs and HDMI**, with smoother CRT artwork, screen-alignment controls and a rotatable interface for vertical displays.
+14. **Optional HDMI CRT effects** for the interface, including scanlines and shadow masks.
+15. **Games Explorer** searches your library, combines filters and follows metadata links, alongside shared favourites, Last Played and random picks.
+16. **Play history** remembers the games you launch through Degauss. Filter Explore Games by Played or Unplayed, or save either search as a collection. No account is needed.
+17. **Attract Mode** showcases your collection, optionally with artwork alone. Switch systems or launch the pictured game.
+18. **Expanded Core Updates** shows installed cores, available updates and What's New, with latest-first sorting and cached browsing while refreshing.
+19. **Core choice per system or game**, including installed RetroAchievements, Unstable and Dual SDRAM builds.
+20. **Startup and guest controls** offer optional last-game startup with cancellation and PIN-protected kiosk mode.
+21. **Fits into MiSTer**: configured controllers work straight away, with a controller tester, optional Degauss-only mappings and a five-second controller hold to return from games. Run installed scripts through MiSTer's native terminal or use Zaparoo Core launches.
 
 Source available, written in Rust and using Slint, and licensed for non-commercial use.
 
-> ### Feature request or bug report? Star this repository as well to support it ⭐️
+> ### ⭐ Degauss is free, but you can pay in free stars!
 >
-> Degauss is written and maintained by one person in his own time. A star is
-> the whole of what it costs you and the clearest signal that the work is
-> worth continuing! If you want something changed or something is broken,
-> [open an issue](../../issues/new/choose) and if you starred it I'll know it matters to you beyond just requesting things :-)
+> If it’s earned a spot on your MiSTer, [give Degauss a star on GitHub](https://github.com/giancarloerra/Degauss) (top right). It’s a little thank-you that helps the next MiSTer owner find it and helps me develop more features for you all, faster!
+>
+> Feature request or bug report? [Open an issue](../../issues/new/choose).
 
 ## Screenshots
 
@@ -99,22 +100,25 @@ your own MiSTer.
 | Web Gallery View | Web Carousel View | Web Home Editor |
 | <img src="docs/screenshots/1.2.0/08-web-layouts.jpg" alt="Web Layouts Designer" height="200"> |  |  |
 | Web Layouts Designer |  |  |
+| <img src="docs/screenshots/1.3.0/01-explore-play-history.png" alt="The Explore Games filter offering All games, Played and Unplayed" height="200"> | <img src="docs/screenshots/1.3.0/02-discover-answer.png" alt="Discover with AI recommendations and game artwork on MiSTer" height="200"> | <img src="docs/screenshots/1.3.0/03-web-discover.jpg" alt="Discover with AI in Web Access" height="200"> |
+| Explore Games: Played and Unplayed | Discover with AI on MiSTer | Discover with AI on the web |
 
 ## Watch Degauss in action
 
 <p align="center">
-  <a href="https://www.youtube.com/watch?v=VpQkgDZS5NE">
-    <img src="https://img.youtube.com/vi/VpQkgDZS5NE/maxresdefault.jpg"
-         alt="Degauss in motion" width="640">
+  <a href="https://www.youtube.com/watch?v=MVgZk7bK3RY">
+    <img src="https://img.youtube.com/vi/MVgZk7bK3RY/maxresdefault.jpg"
+         alt="Watch Degauss 1.3 and Discover with AI on MiSTer FPGA" width="640">
   </a>
 </p>
 
-Click the image to watch Degauss on YouTube.
+[Watch the Degauss 1.3 walkthrough on YouTube](https://www.youtube.com/watch?v=MVgZk7bK3RY).
 
 ## Table of contents
 
 - [Using it](#using-it)
   - [Explore Games and saved collections](#explore-games-and-saved-collections)
+  - [Discover with AI: create and add an API key](#discover-with-ai-create-and-add-an-api-key)
   - [Personal Home](#personal-home)
   - [Running MiSTer scripts](#running-mister-scripts)
   - [Browsing core updates](#browsing-core-updates)
@@ -149,6 +153,7 @@ Click the image to watch Degauss on YouTube.
   - [Keeping the card in order (additional bonus!)](#keeping-the-card-in-order-additional-bonus)
 - [Troubleshooting and FAQ](#troubleshooting-and-faq)
   - [Why does a core appear in MiSTer's menu but not in Degauss?](#why-does-a-core-appear-in-misters-menu-but-not-in-degauss)
+  - [Can I update the list of supported systems between releases?](#can-i-update-the-list-of-supported-systems-between-releases)
   - [How can I rebuild just one system instead of the whole library?](#how-can-i-rebuild-just-one-system-instead-of-the-whole-library)
   - [Can I put a system in a different Home folder?](#can-i-put-a-system-in-a-different-home-folder)
   - [What is the difference between a collection and a personal folder?](#what-is-the-difference-between-a-collection-and-a-personal-folder)
@@ -182,6 +187,9 @@ Click the image to watch Degauss on YouTube.
 | **B** (escape) | back, out of the folder |
 | **X** (tab) | **Actions** for the current selection and location: Game Information, random game, random favourite, keep a favourite in Main Favourites or in a folder, drop a favourite, rename or remove an empty Favourites folder, jump to letter, search or filter games, hide a row, rebuild this system, change view, etc. |
 | **Y** (space) | **Menu**: Options, Help, About, Exit to MiSTer. Scripts and optional Attract Mode are on Home |
+
+**Menu → About** shows the MiSTer’s current local IPv4 address even when Web
+Access is off. Reopen About after changing networks to refresh the address.
 
 **Controller mappings:** MiSTer's mapping remains the default, including its
 **Menu: OK** and **Menu: Back** assignments. **Options → Navigation → Controllers**
@@ -227,16 +235,6 @@ The matching Degauss Main is required for the tester and custom mappings.
 Native OSD controls, scripts, game controls, ordinary keyboard input and the configured
 keyboard/controller return-to-Degauss shortcuts are unchanged. On-screen hints
 use the active controller's effective assignments, including non-face buttons.
-
-<p align="center">
-  <img src="docs/screenshots/1.1.2/01-controller-tester.png" alt="Live controller tester" width="720">
-</p>
-<p align="center"><em>Test the controller without changing its mapping.</em></p>
-
-<p align="center">
-  <img src="docs/screenshots/1.1.2/02-controller-mapping.png" alt="Degauss-only controller mapping editor" width="720">
-</p>
-<p align="center"><em>Optional Degauss controls, independent of game and native MiSTer mappings.</em></p>
 
 **Options → Shortcuts** can assign an optional one-second hold to A, B, X or Y.
 A short press keeps the button's normal action. An available hold runs once and
@@ -287,6 +285,15 @@ starts with lowercase letters; **Y** cycles through lowercase, uppercase and
 symbols, **SP** enters a space and **Clear** clears the complete name. Existing
 folders remain unchanged unless their Rename action is explicitly used.
 
+With a physical keyboard connected, type directly into native search fields
+and other on-screen text keyboards, such as a folder name. Use **Backspace**
+to delete the last character. The field accepts the same characters as its
+on-screen keyboard, using the Linux console’s printable key bindings. Hold
+Shift or AltGr on that keyboard for alternate characters. The numeric
+keypad enters digits when Num Lock is active; Degauss text fields
+do not enter terminal escape sequences. Arrows and Enter
+still select on-screen keys, and the gamepad controls work as before.
+
 A gamepad needs no extra setup and browsing and settings need no keyboard. While Degauss
 owns the screen, MiSTer sends the d-pad as arrows and the mapped menu controls as
 Enter, Escape, Space and Tab. One physical press counts once even when a
@@ -300,6 +307,20 @@ swaps; their existing saved shortcut assignments are preserved when remapping.
 
 ### Explore Games and saved collections
 
+In **Explore Games → X Actions → Filter Games → Play history**, choose **All
+games**, **Played** or **Unplayed**. In Web Access the same choices are under
+**Explore Games → Filters → Play history**. Save the search as a collection:
+as you play, games enter a Played collection and leave an Unplayed one.
+Degauss stores one local mark per game, even when Last Played is off. No
+account or internet connection is needed for these filters.
+
+**Players** filters by the size of your group, in Explore Games and in library
+folders. Choose **4** when there are four of you (including games marked
+`1-4` or `2-4`), or **4+** for games that can take
+four or more. A `1-3` game matches neither. Original metadata labels such as
+`1-4` are also still selectable as exact labels, including in saved collections.
+Web Access uses the same rules.
+
 **Explore Games** on Home browses the visible games in already indexed systems.
 It does not scan ROM folders, prepare an Artwork Pack or contact a game service.
 Unavailable or unindexed sources are reported; **Actions → Indexed Coverage**
@@ -307,6 +328,29 @@ shows the complete report. Rebuild an affected system through its ordinary
 Library actions before reopening Explore if it has not yet been indexed.
 Games missing since indexing are skipped with a warning; healthy entries remain
 available, and Indexed Coverage lists the missing paths.
+
+Explore Games and Discover with AI share one list on MiSTer and Web Access.
+Whichever you open first prepares it from your existing system indexes and
+saves it on the card. After restarting Degauss, the next visit reuses the
+saved list. Rebuilding a system or changing which games are visible makes
+Degauss refresh the list when you next use it; Home does not wait for this.
+Playing a game updates its Played mark without rebuilding the list.
+When reusing the list, Degauss checks its indexed MGL shortcuts because editing
+a shortcut can change which entries are duplicates. This does not read ROMs or
+unpack ZIPs.
+When reopening saved Artwork Pack results, Degauss checks that they match the
+prepared Pack metadata it is loading. It does not reopen the artwork images to
+make this check.
+If you go back to an older Degauss or restore system indexes by hand, files
+replaced with the same size and timestamp can look unchanged. In that case,
+rebuild the affected system list once in Degauss 1.3.1.
+If Degauss cannot read the marker that tracks index changes, it ignores the
+saved search list and reads the system indexes instead. If the marker is
+unreadable or the list cannot be saved (for example, the card is full or
+read-only), Degauss reports the reason. Opening Explore or Discover again
+retries without a restart.
+If the saved list itself is damaged, rebuild one system list to replace it. A
+full library rebuild is not needed.
 
 Combine title search, category, system, decade and the existing six metadata
 fields. Filters combine together; each value's count respects the other chosen
@@ -471,6 +515,10 @@ launcher is missing, Degauss reports that instead of changing the disc or the
 MiSTer installation.
 
 ### Browsing core updates
+
+Looking for a missing system in your game library? [Update the system
+catalogue](#can-i-update-the-list-of-supported-systems-between-releases).
+**Core Updates** lists FPGA cores, not the definitions Degauss uses to find games.
 
 **Options → Library → Show Core Updates** adds an optional shelf to the home
 screen. It is Off by default. Degauss reads the same databases and filters that
@@ -674,6 +722,9 @@ assignment. Nothing else on the card is touched.
 
 ### Upgrading from an earlier release
 
+You can [update the system catalogue](#can-i-update-the-list-of-supported-systems-between-releases)
+between releases to add support for new systems without reinstalling Degauss.
+
 Earlier releases lived in `/media/fat/Scripts/.degauss/`. When updating
 over one, `degauss.sh` moves everything into the new folder on its next
 start, says `Migrating Degauss data to Scripts/.config/degauss...` on the
@@ -694,6 +745,9 @@ It reports what is present, missing, broken or still waiting in the old
 folder, and says ok when there is nothing to say.
 
 ### Showing Degauss on an analog CRT
+
+If Degauss 1.3.2 fills only the top half of your CRT, update to 1.3.3 or
+later. The fix is in the bundled `degauss/menu.rbf`. Keep your video settings.
 
 Degauss is drawn through MiSTer's Linux framebuffer. Seeing the native OSD on
 an analog CRT does not by itself mean that the framebuffer is routed there. If
@@ -721,8 +775,10 @@ Replace the previous `[Menu]` `video_mode` line rather than adding another one:
 ```ini
 [Menu]
 fb_terminal=1
+direct_video=0
 vga_scaler=0
 degauss_native_analog=1
+degauss_crt_only=0
 video_mode=8
 ```
 
@@ -734,6 +790,45 @@ video configuration used by game cores. With Degauss's bundled Menu core,
 `degauss_native_analog=1` sends the framebuffer to analog at native 15 kHz
 while HDMI keeps its configured `video_mode`. It is off by default, so existing
 HDMI-only and shared-scaler setups do not change.
+
+#### HDMI only
+
+With a normal HDMI connection, use the following in the active `[Menu]` block.
+Degauss appears over HDMI at 1080p60; the CRT does not show the Degauss
+interface. Change `video_mode` if your HDMI display needs a different mode.
+
+```ini
+[Menu]
+fb_terminal=1
+direct_video=0
+vga_scaler=0
+degauss_native_analog=0
+degauss_crt_only=0
+video_mode=8
+```
+
+#### CRT only
+
+Use a separate working analog CRT connection with Degauss's bundled Main and
+Menu. This uses native CRT timing and switches off HDMI only while Degauss owns
+the display. HDMI returns to its usual behaviour when you exit or launch a game
+or script. This works with either bundled Main choice.
+
+```ini
+[Menu]
+fb_terminal=1
+direct_video=0
+vga_scaler=0
+degauss_native_analog=1
+degauss_crt_only=1
+video_mode=8
+```
+
+If you already use the shared scaler, keep `vga_scaler=1` and the
+known-working CRT `video_mode` instead; just add `degauss_crt_only=1` to that
+profile. Leave this setting off with a Direct Video adapter: it needs the HDMI
+port to drive the CRT. An invalid route reports an INI error without turning
+HDMI off.
 
 #### Optional: keep an existing CRT timing
 
@@ -1042,6 +1137,30 @@ Nothing else needs resetting.
 
 ### Additional computer and disc libraries
 
+Degauss 1.3.5 adds two libraries and expands two Apple systems. Install the
+matching MiSTer cores and update Degauss, including its companion Main files.
+The catalogue alone does not provide the new disk handling.
+
+| System | What to put in the game folder |
+| --- | --- |
+| Nokia N-Gage / QD | MMC card images (`.mmc`, `.img`, `.bin`, `.vhd`) in `games/NGage`. The C: and PMM drives and startup ROMs are not games. [Firmware profiles](https://github.com/MiSTer-devel/NGage_MiSTer/blob/21cc1fa45840eb3191cedd5b925174ea81f286f8/docs/FIRMWARE-PROFILES.md) |
+| PC/AT 286 | Put floppies (`.img`, `.ima`, `.vfd`) and IDE disks (`.vhd`) in `games/PCAT-286`. [Set up both the PC/AT and EGA BIOS](https://github.com/MiSTer-devel/PCAT-286_MiSTer/blob/aec63b6275abd45558f191283d34df2b3496f99f/README.md#L66-L90) first. Degauss resets the core after selecting a VHD. For drive B, a second IDE disk or custom BIOS files, use an MGL. In your own MGL, put `<reset delay="1"/>` after the IDE selections. |
+| Apple Lisa | ProFile disks and Sony or lower Twiggy floppies in `games/Apple-Lisa` or `games/LISA`. Before mounting an experimental 800K Sony disk, select A8 and the 800K drive in the core and apply the settings. For Twiggy, apply I/O ROM 40 first. [Lisa disk formats](https://github.com/MiSTer-devel/Apple-Lisa_MiSTer/blob/ffbb18a22056543a54e60b53961113c7862a9944/README.md#L44-L94) |
+| Apple IIGS | Add SmartPort `.iso` and `.img` files in `games/Apple-IIgs`. Degauss checks the disk layout for `.po`, `.2mg`, `.dsk` and `.woz`. A raw 800 KiB `.po` selects the 3.5-inch drive. For the same image on the first SmartPort drive instead, use an MGL with `type="s" index="0"`. Use an MGL for extra floppy or SmartPort drives on the updated core. Use a different writable disk image for each drive. DiskCopy 4.2 images mount read-only. Standard Main can open a NIB disk as writable, but saves only tracks with exactly 16 valid, distinct sectors. This also applies to NIB data inside 2MG files. RA Main opens these disks read-only. |
+
+Degauss 1.3.3 includes HP 9000 Model 385 and 715/64, Bandai Pippin, DEC AlphaStation 200,
+IBM RS/6000 7248 and Power Macintosh 7300. On 1.3.2, [update the system catalogue](#can-i-update-the-list-of-supported-systems-between-releases)
+to add these libraries. See the [system tracker](https://github.com/giancarloerra/Degauss/issues/204)
+for game folders, supported media and required firmware.
+
+**Sega SC-3000 / SF-7000:** put cartridges (`.sg`, `.sc`, `.bin`, `.rom`,
+`.sms`), tapes (`.wav`, `.bit`) and disks (`.sf7`) in `games/SC3000/`.
+Use the SC-3000 core from Update All. To open a tape, put your BASIC cartridge
+in that folder as `BASIC.rom`; Degauss mounts it before the tape. Type `LOAD`,
+then `RUN` when BASIC says it is ready. An explicit MGL can specify a different
+cartridge. SF-7000 disks require the core’s `boot0.rom` IPL. The existing
+SG-1000 console library is separate. [SC-3000 core instructions](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/796ce7e5f06afab59fab3ff42e8ad37f39dc5f8a/docs/SC3000/README.md)
+
 Version 1.1.3 also adds **Hitachi Basic Master Level 3 / MB-S1**
 (`games/BasicMasterL3`) and **Sharp MZ-2500 / MZ-2520**
 (`games/SharpMZ2500`). Both mount D88 disks in drive 1 at image slot 0 and
@@ -1058,7 +1177,9 @@ Sharp MZ-2500 requires `boot.rom` containing the IPL and kanji ROMs. MZT tapes
 use file-transfer slot 1 and reset: save MZ-2000 or MZ-80B Boot mode, launch
 the tape, then press C at the IPL. BIN/DAT RAM snapshots use file-transfer
 slot 2 and start immediately in MZ-2000 mode, without a reset that would
-return to the IPL. Convert DSK/MFI disks and WAV tapes to D88/MZT first.
+return to the IPL. Build 20261113 and later also mount raw 640 KiB HDM
+floppies with the same drive and reset settings as D88. Convert DSK/MFI
+disks and WAV tapes to D88/MZT first.
 For a 15 kHz CRT, select **200 (15 kHz)** under the core's **Lines (reset)**
 option; its default is 400 lines at 24 kHz. Follow the
 [core's instructions](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/main/docs/SharpMZ2500/README.md)
@@ -1087,6 +1208,39 @@ option. Supply `boot.rom` and the additional `boot1.rom`, `boot2.rom` or
 [PC-6001 instructions](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/95539b6264968d1c69db03642a3289620222d37a/docs/PC6001/Readme.md)
 for ROM assembly, disk firmware and model-specific drive requirements.
 
+**NEC PC-8001** (`games/PC8001`) covers the PC-8001, mkII and mkIISR.
+D88 disks mount in Drive 1 (image slot 0); an explicit MGL can use Drive 2
+(slot 1). CMT/T88 tapes use file slot 1, ROM/BIN expansions use slot 2 and
+N80 memory images use slot 3. Load N80 images once the matching BASIC mode
+is ready. From build 20261118, CAS tapes also use the tape slot.
+D88 needs the disk unit ROM in `boot.rom`. See the
+[PC-8001 instructions](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/d05d384f6829a3dde9d2dfd569e8ab64bcc72e72/docs/PC8001/README.md)
+for the firmware and model setup. This is separate from the PC-8801 library.
+
+**SV-328** (`games/SVI328`) accepts raw DSK disks of 172,032 or 346,112
+bytes. With **SV-801 disk** enabled, Degauss mounts Drive A and resets the
+machine (core build 20261117 or newer). An explicit MGL can mount Drive B in
+slot 1 from build 20261118. The supplied `blank_tape_64k.cas` is a recording
+template, not a game. Existing cassette and cartridge launches are unchanged.
+
+**Laser 310** (`games/Laser`) mounts DSK in Drive 1 (slot 1) and CAS/WAV
+tapes in slot 0; an explicit MGL can use Drive 2 (slot 2). **Camputers Lynx**
+(`games/Lynx48`) mounts LDF disks in slot 0 on the 96K/128K models and loads
+TZX/WAV tapes in file slot 1. These new media need builds dated 20261118 or
+newer; older builds keep their VZ and TAP support respectively.
+
+**VTech Laser 350/500/700** uses `games/LASER500`, separate from the Laser
+310. PRG/BIN loads a program, NIC/DSK mounts the first disk, and CAS/WAV
+mounts a tape. **Philips VG5000µ** (`games/VG5000`) accepts K7/WAV tapes.
+**Toshiba Pasopia 7** (`games/Pasopia7`) mounts D88 disks, CAS/WAV tapes and
+BIN RAM packs; the supplied blank RAM-pack template is not a game.
+
+**Macintosh IIci** (`games/MACIICI`) mounts DSK floppies, VHD disks and
+ISO/TOAST CDs. IMG is shared by floppies and hard disks; use an explicit
+MGL if you need a particular slot. **Fujitsu FM-8** is a compatible-core
+choice for FM-7 tapes with builds from 20261123. Its machine settings are
+separate from FM-7 settings.
+
 **Memotech MTX500/512** (`games/MTX512`) sends MTX/WAV tapes to **Insert Tape**
 (file slot 1) and mounts MFL/DSK images in SDX Disc A (image slot 1).
 Use an explicit MGL for Disc B (image slot 2). The writable **Save Tape**
@@ -1104,13 +1258,14 @@ for the SDX ROM, CP/M boot ROM and writable disc setup.
 **Acorn Electron** (`games/AcornElectron`) retains VHDs in image slot 0.
 UEF tapes use file slot 2 from build 20220211; CAS tapes use the same slot
 from 20261111. Select **File** tape input and type `*TAPE` then `CHAIN""`.
-Build 20261111 also adds ROM cartridges (file slot 3) and ADF/ADL Plus 3
-floppies (image slot 1). Enable **Plus 3**, apply the reset and save the
+Build 20261111 adds ROM cartridges (file slot 3) and ADF/ADL Plus 3 floppies
+(image slot 1). Build 20261114 also accepts ADM, SSD and DSD floppies.
+Enable **Plus 3**, apply the reset and save the
 core setting before launching a floppy. An explicit MGL can use the second
 cartridge socket (file slot 4) or floppy drive (image slot 2). The current
 core does not accept BIN cartridges through Main, despite listing them in
-its menu. See the
-[Electron instructions](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/95539b6264968d1c69db03642a3289620222d37a/docs/AcornElectron/Readme.MD).
+its menu. Use **Shift + Break** to boot a bootable DFS disk. See the
+[Electron instructions](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/324f65c00a0ebf9dac1fbe3c755eab0b866e9e46/docs/AcornElectron/Readme.MD).
 
 If an existing Atom or Electron library still shows its old list after
 updating, use **Actions → Library → Rebuild This System List** there to pick
@@ -1169,6 +1324,8 @@ disks mount in slot 2. Existing floppy launches remain unchanged.
 SPARCstation 20 uses `games/SunSparcStation`: hard disks mount in slot 0,
 CDs in slot 2. Use explicit MGLs for secondary disks (slot 1), multiple media
 or a session PROM override. Firmware and NVRAM remain managed by the core.
+The 60 MHz, 55 MHz and legacy core builds share this existing library;
+installed alternatives appear in the compatible-core chooser.
 
 Version 1.1.1 adds these indexed media profiles, using the current distributed
 cores and their normal game folders:
@@ -1176,7 +1333,7 @@ cores and their normal game folders:
 | System and folder | Media | Default MGL slot |
 | --- | --- | --- |
 | IQ 151, `games/IQ151` | DSK floppy | `s`, 1 (Floppy 0/A) |
-| VideoBrain, `games/VideoBrain` | Assembled BIN cartridge | `f`, 1 |
+| VideoBrain, `games/VideoBrain` | BIN or VBC cartridge (VBC needs build 20261113 or later) | `f`, 1 |
 | Soyuz-Neon PK-11/16, `games/Neon` | DSK floppy / IMG hard disk | `s`, 0 / `s`, 2 |
 | PC-88, `games/PC8801` or `games/PC88` | CMT or T88 tape | `s`, 4 |
 | UKNC, `games/UKNC` | VHD hard disk | `s`, 2 |
@@ -1201,9 +1358,13 @@ CUE or CHD. Preserve its existing PROM and EEPROM files. The newer GX colour
 option needs PROM Rev 3.0.1; Update All does not overwrite an existing
 `boot0.rom`. See the [Sun-3 instructions](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/main/docs/Sun-3/README.md#the-cd-rom).
 
-Cray X-MP entries are MGL launchers, not separate support files. Unpack the
-official `games/Cray-XMP/Cray-XMP_COS-1.17.zip` as described in its supplied
-README, then copy [this COS 1.17 launcher](docs/launchers/Cray-XMP-COS117.mgl)
+Cray X-MP entries are MGL launchers, not separate support files. For the
+`20261126` core, use the [matching COS 1.17 bundle](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/796ce7e5f06afab59fab3ff42e8ad37f39dc5f8a/games/Cray-XMP/Cray-XMP_COS-1.17.zip).
+An older archive has the same filename, but its `cos117.ios` uses `XMPBOOT1`;
+this core requires `XMPBOOT2`. Back up existing writable disks and printer
+output before replacing files. Unpack the matching `cos117.ios`, `exp_disk.img`
+and `drives.img` together as described in the supplied README, then copy
+[this COS 1.17 launcher](docs/launchers/Cray-XMP-COS117.mgl)
 into `games/Cray-XMP`. It mounts the expander disk, drives and printer before
 loading `cos117.ios` through the core's native boot-file entry. Keep that order;
 the two `.img` files have different slots. Existing disks and printer output
@@ -1230,11 +1391,16 @@ core services. A core-specific `main=...` in `MiSTer.ini` still takes
 precedence. To use Degauss Main instead of an older separate Main for one of
 these cores, set `main=degauss/MiSTer_Degauss` in that core's section, leaving
 unrelated sections unchanged. BIOS, PRAM and bootable media remain the core's
-normal requirements. Sun-2 needs its own 32 KiB ROM, not the 64 KiB Sun-3 ROM.
-Update All preserves an existing `games/Sun-2/boot0.rom`. If that file is 64 KiB,
-replace it with the corrected 32 KiB ROM from the
-[official Sun-2 distribution](https://github.com/MiSTer-devel/Distribution_MiSTer/tree/main/games/Sun-2)
-before launching Sun-2.
+normal requirements. On a fresh installation, supply the following boot ROMs
+if missing. Keep any working ROMs on an existing installation.
+
+| Core | Required firmware and location |
+| --- | --- |
+| [Sun-2](https://github.com/MiSTer-devel/Sun-2_MiSTer/blob/d7d3d3bf9c7ecfd01cdb0e085d76701a32bc9ad0/README.md#L42-L46) | The 32 KiB Sun-2 Rev Q PROM at `games/Sun-2/boot0.rom`. If an older installation has the 64 KiB Sun-3 ROM there, replace it with the Sun-2 PROM. |
+| [Sun-3](https://github.com/MiSTer-devel/Sun-3_MiSTer/blob/890813539afcd9505610d661825586f99dd3690f/README.md#L55-L71) | The patched Sun-3/60 Rev 3.0.1 PROM for the current core at `games/Sun-3/boot0.rom`. |
+| [Macintosh LC](https://github.com/MiSTer-devel/MacLC_MiSTer/blob/0b6db885a8554ba060aeb6a415fd2f8760387682/readme.md#L34-L49) | The 512 KiB Mac LC ROM at `games/MacLC/boot0.rom`. |
+| [Macintosh Quadra 800](https://github.com/MiSTer-devel/MacQuadra800_MiSTer/blob/9f3e0b1ce9349c8f1ab2a028ed4edc2a7527911f/BUILD.md#L114-L123) | The 1 MiB Quadra 800 ROM at `games/MacQuadra800/boot.rom`. |
+| [SGI Indy](https://github.com/MiSTer-devel/SGIIndy_MiSTer/blob/a12b5e8c6de97045e7e2e9a5d55c464e1ca8b3f7/README.md#L53-L66) | The SGI IP24 PROM at `games/SGIIndy/boot.rom`. |
 
 The released Marty core retains its upstream limitation for floppy tracks
 with 32 sectors. This update does not change that core protocol.
@@ -1245,6 +1411,34 @@ checksums. Writable ProDOS and supported 2MG images retain write support.
 Sharp MZ keeps its existing library: MZF uses the build-dependent download entry
 described above; MZT mounts as a tape; DSK/D88/D77 mount as a floppy; QDF/MZQ as a Quick Disk.
 Existing MGLs and older native Sharp MZ tape launches remain supported.
+
+#### December 2026 core and media setup
+
+If newly supported media is missing from a previously indexed library, open
+that system and use **Actions → Library → Rebuild This System List**. Existing
+gamelists work with the new libraries. They do not yet have built-in
+ScreenScraper mappings.
+
+| Library | Media and setup |
+| --- | --- |
+| [Exelvision EXL 100 / Exeltel](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/f3934e2657aecdb7927f5919bdffb9cdf4f1605b/docs/EXL100/README.md#L15-L46) | In `games/EXL100`, install the combined `boot.rom`. Add `.rom` or `.bin` cartridges, `.k7` tapes, or `.fd` disks. Disks mount in Drive A; use an explicit MGL for Drive B (slot 1). The optional `boot2.vhd` provides Exelmémoire storage. Tapes may need the appropriate ExelBASIC cartridge and tape commands. |
+| [Osborne 1](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/f3934e2657aecdb7927f5919bdffb9cdf4f1605b/docs/Osborne/README.md#L47-L76) | In `games/Osborne`, install the 4 KiB BIOS as `boot0.rom` and the 2 KiB character generator as `boot1.rom`. Use raw 100 or 200 KiB `.img` or `.dsk` images. An explicit MGL can mount Drive B (slot 1). |
+| [Philips P2000T / P2000M](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/f3934e2657aecdb7927f5919bdffb9cdf4f1605b/docs/P2000T/README.md#L21-L68) | In `games/P2000T`, install the monitor ROM (`boot0.rom` or `boot.rom`), BASIC-NL (`boot1.rom` or included in a combined `boot.rom`) and the P2000M character ROM (`boot2.rom`, P2000M only). Degauss indexes `.cas` tapes, `.bin` cartridges and `.dsk` disks. Set **Disk drives → On** and choose **Apply and reset** in the core before using disks. An explicit MGL can mount Drive 2 (slot 2). |
+| [NEC PC-FX](https://github.com/MiSTer-devel/PC-FX_MiSTer/blob/062cfacd5b6c45fd801c825d54a1f7fb41b544a2/Readme.md#L5-L9) | Supply the BIOS as `games/PCFX/boot.rom` and place your `.cue`, `.chd` or `.iso` discs there. Use the bundled Degauss Main for the PC-FX CD service. |
+| [Odyssey2 / Videopac+](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/f3934e2657aecdb7927f5919bdffb9cdf4f1605b/docs/ODYSSEY2/README.md#L17-L25) | In `games/ODYSSEY2`, keep `.bin` cartridges and add `.rom` XROM cartridges. Degauss uses the XROM slot for the selected core build. For `.bas` and `.wav` tapes, use core build 20261202 or later, a Videopac+ model and the C7420 module set up as described by the core. The optional `boot.rom` starts with the core and is not listed as a game. |
+| [Symbolics XL1200](https://github.com/MiSTer-devel/Distribution_MiSTer/blob/0a91f596ffd141cd826c2f6e582ab260077a99c2/docs/XL1200/Readme.md#L39-L55) | In `games/XL1200`, use raw SCSI2SD `.dd`, `.img` and `.vhd` disk images (1,280-byte blocks in 1,536-byte records) or `.iso` CDs. An explicit MGL can mount Disk 1 (slot 1) as well. Put the Genera boot disk at `games/XL1200/boot0.vhd` and run `Hello`, then `Boot`, at the FEP prompt. Use the bundled Degauss Main. |
+
+**Amiga and Amiga CD32:** Use the MiSTer `Minimig_20261205` core and bundled
+Degauss Main. The Amiga library mounts `.adf`, `.scp` and `.ipf` floppies
+in DF0. IPF requires [`libcapsimg.so`](https://github.com/MiSTer-devel/Minimig-AGA_MiSTer/blob/6ad3f7a62cd27596d07ae09596e9e1a746b57053/README.md#L31-L37)
+at `/media/fat/linux/libcapsimg.so`. CD32 keeps its own disc library in
+`games/AmigaCD32` with `.cue`, `.chd` and `.iso` support.
+
+**Killer Instinct and Killer Instinct 2:** Launch the supplied MRA from Arcade
+with the bundled Degauss Main. Supply the matching ROM ZIP in `games/mame`
+and a raw disk image at `games/kinst/kinst.img` or
+`games/kinst2/kinst2.img`. See the [core’s media setup](https://github.com/MiSTer-devel/Arcade-KillerInstinct_MiSTer/blob/36682ec999de8b0524b5f4a0656c16065a5855ce/README.md#L36-L52)
+to convert a CHD to a raw disk image.
 
 ### Installed core launchers, RetroAchievements and Unstable cores
 
@@ -1263,6 +1457,17 @@ saved for that system and applies to its games and recognized favourites.
 **Use Default Core Version** removes that override. Default follows **Options → Library → Core Preference**
 and never automatically chooses an Unstable build. A missing explicitly selected
 version produces an error; it does not launch another version.
+
+To make an exception for one game, highlight it and open **X Actions → Game →
+Core Version**. For example, leave NES on **Standard** and select
+**RetroAchievements** for just one title. The chooser lists the installed
+versions for that game's compatible core. **Use System Setting** removes only
+the game's version override. The same choice follows the game through its library,
+Explore Games, recognised Degauss Favourites and Last Played, including after restart.
+In Explore Games, select a result and open **X Actions → Core Version**.
+In **Web Access → game Actions**, **Core Version** changes the same setting;
+**Compatible core** appears only if there is another usable family or a saved
+family choice to clear. A game's family and version can be changed independently.
 
 When a system declares more than one compatible core family,
 **X Actions → Library → System Launch Core** chooses the family for that system.
@@ -1335,6 +1540,9 @@ RetroAchievements requires a compatible RA installation, including its Main prof
 Degauss releases include a separate RA Main that retains Frontend and the saved
 shortcut without being overwritten by the upstream RA updater. Select it in the
 RA Main profile as described in the [RA Main installation instructions](support/ra-main/README.md#installation-and-updates).
+If you already use `MiSTer_RA_Degauss`, update Degauss itself to get the new RA Main.
+Degauss 1.3.5 includes [RA Main 1.18.0](https://github.com/odelot/Main_MiSTer/releases/tag/v1.18.0),
+which lets CD reads continue during longer achievement checks.
 It uses the same saved Frontend shortcut as normal Degauss Main. Unstable cores
 running under Degauss Main already have the Frontend menu and shortcut.
 
@@ -1387,9 +1595,11 @@ the global setting. At Home these view controls are
 directly in its flat Actions menu.
 
 **X Actions → Folder Options → Custom Views** inside a game-library or
-Favourites folder creates named views from four
+Favourites folder creates named views from five
 templates: two columns, a left column with two panels on the right, two
-panels on the left with a right column, or two stacked panels. On Home and
+panels on the left with a right column, two stacked panels, or **Stacked Split**.
+Stacked Split starts with a full-width list above artwork and full game
+information, with adjustable row and column dividers. On Home and
 in Explore, Custom Views is directly in Actions. Exactly one panel is the
 browser list; the others can show artwork, short information or full
 information. Choosing a new list panel moves the existing list rather than
@@ -1441,6 +1651,15 @@ An in-app Favourites folder rename preserves its preferences and those of its
 subfolders. Successful in-app deletion removes them; unavailable storage does
 not. External filesystem renames are not tracked. Home, category, system-list
 and special-browser Actions menus retain their existing organisation.
+
+To set an image on a folder, **highlight the folder from its parent**, then
+choose **X Actions → Folder Options → Change Image**. Pick a PNG or JPEG
+from Degauss's `logos` directory. In Web Access, open the folder's actions
+and choose **Choose image** to select or upload one. This works for nested,
+browsable ZIP and Favourites folders. The choice belongs to that exact
+location, so same-named folders can differ. **Clear Custom Image** (or
+**Use default image** on the web) restores the previous automatic artwork
+or the Favourites heart. No library rebuild is needed.
 
 Full information is read only for the settled selected game, from its
 configured Gamelist or Artwork Pack. Long information scrolls slowly after a
@@ -1551,13 +1770,16 @@ require **A** and confirmation, never a sideways press.
 | Appearance | Folder Brackets | On by default. Turn off only Degauss's outer `[ name ]` marker for folders; square brackets that are part of the underlying name still follow Game Name Display |
 | Appearance | Game Total/Position | On by default. Turn off the selected-position and total counter while browsing games |
 | Appearance | Scrolling Title Strip | On by default. Off keeps the top title strip still and shortens long names to fit, without changing scrolling in game lists or metadata |
+| Appearance | Text Scroll Speed | How fast overflowing text moves sideways on MiSTer, from 1 (Very Slow) to 5 (Very Fast). 3 (Normal) keeps the original pace. This does not change vertical help scrolling or the speed of moving through lists with a held direction |
 | Appearance | Text | The typeface: Smooth, Pixel (a DOS font on whole pixels), and the bolder Smooth 2 and Pixel 2 |
 | Appearance | Artwork | Turn pictures off entirely |
-| Appearance | CRT Image Smoothing | On by default for 240p/288p output: smoother artwork and logos in the browsing views and screensaver. Off uses the original, faster scaling; higher-resolution output is unchanged |
+| Appearance | CRT Image Smoothing | On by default at 240p/288p, including HDMI mirroring a CRT. Smooths artwork and logos in the browsing views and screensaver. Off uses faster scaling. |
+| Appearance | HDMI Image Smoothing | Turn on to smooth artwork and logos when shrinking them at higher framebuffer resolutions. Off by default for faster browsing. This does not change the video mode or affect games. |
 | Appearance | Artwork Scale Factor | Framebuffer keeps the original square-pixel fit and is the default. 4:3 and 16:9 correct game artwork for that physical display shape in Details, Tiled, Carousel and Gallery, including a folder or Last Played showing a game's artwork. Category logos, system logos and the screensaver are unchanged |
 | Appearance | Bottom Bar While Browsing | On by default. Show the time, Ethernet/Wi-Fi/Bluetooth indicators and button hints while browsing. A saved Off choice stays Off after updating or restarting; menus and operation controls remain visible |
 | Appearance | Screensaver | How long with nothing pressed before pictures start |
 | Appearance | Attract Mode | Off by default. When on, A launches the game pictured at the centre and Left/Right moves between systems |
+| Appearance | Attract Mode Cover Only | Hide the game title and control hint in Attract Mode while keeping launch and system switching available |
 | Appearance | Show Attract Mode on Home | Off by default. Add an immediate Attract Mode entry to the main browser, independently of idle screensaver settings |
 | Appearance | Start Last Game on Boot | Off by default. With Degauss Main, start the last successfully launched game once after power-on. Press B during the three-second prompt to cancel |
 | Appearance | Screensaver Speed | Normal (default), 2x or 4x picture movement, independent of the idle time |
@@ -1576,10 +1798,12 @@ require **A** and confirmation, never a sideways press.
 | Library | Show Core Updates | Off by default. Show every installed core and uninstalled cores selected by this MiSTer's configured Downloader databases |
 | Library | Show Explore Games | Off by default. Show Explore after Last Played on Home. Edit Home can also show or hide it |
 | Library | Show Systems with No Games | Systems and folders holding nothing are left out on their own; this shows them. Off by default |
+| Library | Hide Arcade Games with Missing ROMs | Off by default. Hide top-level Arcade games in Degauss and Web Access when a required ROM ZIP is absent. Embedded ROMs, uncertain entries and subfolders stay visible. An older index is checked the first time you switch this on; to refresh after adding or removing ROMs, open Arcade and use **X → Library → Rebuild This System List**. Switching Off restores the full list. No files are removed or ZIP contents checked. |
 | Library | Show What You Hid | Show what you hid yourself with **Hide This** |
 | Library | Unhide Everything | Press A and confirm to put back everything you hid yourself, in every folder and every system. Left and right do nothing |
 | Library | Rebuild All System Lists | Press A to read the whole card again. Run it after adding games, cores or artwork; **Actions → Library → Rebuild This System List** rebuilds just the containing system. Left and right do nothing |
 | Library | Scrape All Systems | Press A to choose ScreenScraper or Libretro for all supported systems. Artwork Pack systems are skipped; the master Favourites system is not a scrape target |
+| Library | Check for System Catalogue Updates | [Download new or updated system definitions](#can-i-update-the-list-of-supported-systems-between-releases) between releases. Reopen Degauss after installing. |
 | Display | Edge Margin, Sides | Keep this much of each side clear of the bezel |
 | Display | Edge Margin, Top and Bottom | The same, vertically |
 | Display | Screen Position, Sideways | Nudge the picture, for a screen that sits off centre |
@@ -1606,7 +1830,8 @@ certificate; HTTP is explicitly unencrypted. Web Access is Off by default.
 The browser uses Degauss's library, artwork, Home folders, collections, layouts,
 themes, scrapers, core choices and settings. Drag entries to organise Home, or
 use the equivalent buttons. Browser navigation is independent; **Remote Control**
-deliberately operates the native screen. Physical input capture remains on MiSTer.
+deliberately operates the native screen. **Start Attract Mode** is on that Remote
+Control page, not among the web Home libraries. Physical input capture remains on MiSTer.
 
 **View as** selects Grid, List, Details, Gallery or Carousel for the browser
 session only. It does not change the native layout. **Change MiSTer layout**
@@ -1691,7 +1916,7 @@ rows, each with its own gamelist and artwork. Equal folder names show their
 paths so the locations can be distinguished. Keep existing MRA/MGL files in
 place, including an isolated collection's support-core directory.
 
-The user file survives updates and is not rewritten by Options. Removing an
+These folder declarations survive updates and are not rewritten by Options. Removing an
 entry restores the system table's normal locations after the same restart
 and system rebuild. Invalid declarations follow the user-file error handling
 below; absent optional directories follow normal folder discovery.
@@ -1725,7 +1950,8 @@ cover_size = 400
 
 Do not copy all defaults into the user file. UI preferences remain in
 `settings.toml`; edit and save colours through **Options → Appearance → Theme
-→ press A**. The user file is not rewritten by Options. An unreadable or
+→ press A**. Saving or deleting a [custom AI prompt](#discover-with-ai-create-and-add-an-api-key) edits only
+`[ai_prompts]` in the user file. Ordinary Options changes do not rewrite it. An unreadable or
 invalid user file is ignored for that run, with its path and underlying cause
 in `/tmp/degauss.log`; the base configuration, UI preferences and themes still
 apply. No partial overrides are used.
@@ -2308,6 +2534,8 @@ result stays editable so a shorter or alternative title can be tried.
 An exact hash match uses the matched ROM's region for its regional title,
 release date and artwork when ScreenScraper supplies them. The configured or
 account region remains the fallback and continues to control title searches.
+Neither is required: if no region is selected, scraping uses the normal
+order of available regional titles and artwork.
 
 For a direct title search without first running automatic matching, open
 **Scrape This Game** and select **Search Manually**, immediately below
@@ -2318,6 +2546,11 @@ password-storage confirmation and chosen Metadata policy still apply.
 Accepting a manual match replaces its picture even with **Images: Missing only**;
 **Images: Off** still downloads no picture. This action
 is available only for an individual game, not folder, system or all-system jobs.
+
+With **ScreenScraper**, you can also replace the search title with `id:`
+and the game's ScreenScraper number. For example, enter `id:114416` for
+**M.U.L.E.** on Commodore 64. The game must match the selected system.
+Preview and confirm it as usual. This also works in Web Access.
 
 Use Search Manually when an automatic match was wrong. To correct existing
 metadata, set **Metadata: Replace existing** before confirming the replacement
@@ -2553,7 +2786,7 @@ system resolved on your own card, which is the answer for that card.
 | Apple I | `/media/fat/games/Apple-I` |
 | Apple IIe | `/media/fat/games/Apple-II` |
 | Apple IIGS | `/media/fat/games/Apple-IIgs` |
-| Apple Lisa | `/media/fat/games/LISA` |
+| Apple Lisa | `/media/fat/games/LISA`<br>`/media/fat/games/Apple-Lisa` |
 | Arcade | `/media/fat/_Arcade` |
 | Arcadia 2001 | `/media/fat/games/Arcadia` |
 | Arduboy | `/media/fat/games/Arduboy` |
@@ -2580,6 +2813,7 @@ system resolved on your own card, which is the answer for that card.
 | EDSAC | `/media/fat/games/EDSAC` |
 | Electron | `/media/fat/games/AcornElectron` |
 | Famicom Disk System | `/media/fat/games/NES`<br>`/media/fat/games/FDS` |
+| Fujitsu FM-7 (including FM-8 tapes) | `/media/fat/games/FM-7` |
 | Galaksija | `/media/fat/games/Galaksija` |
 | Gamate | `/media/fat/games/Gamate` |
 | Game & Watch | `/media/fat/games/GameNWatch`<br>`/media/fat/games/Game and Watch` |
@@ -2598,9 +2832,9 @@ system resolved on your own card, which is the answer for that card.
 | Jaguar | `/media/fat/games/Jaguar` |
 | Jaguar CD | `/media/fat/games/Jaguar` |
 | Jupiter Ace | `/media/fat/games/Jupiter` |
-| Laser 350/500/700 | `/media/fat/games/Laser` |
 | Lynx 48/96K | `/media/fat/games/Lynx48` |
 | M5 | `/media/fat/games/Sord M5` |
+| Macintosh IIci | `/media/fat/games/MACIICI` |
 | Macintosh Plus | `/media/fat/games/MACPLUS` |
 | Magnavox Odyssey2 | `/media/fat/games/ODYSSEY2` |
 | Master System | `/media/fat/games/SMS` |
@@ -2609,6 +2843,8 @@ system resolved on your own card, which is the answer for that card.
 | MSX | `/media/fat/games/MSX` |
 | MSX1 | `/media/fat/games/MSX1` |
 | MultiComp | `/media/fat/games/MultiComp` |
+| NEC PC-8001 | `/media/fat/games/PC8001` |
+| Sega SC-3000 / SF-7000 | `/media/fat/games/SC3000` |
 | Neo Geo | `/media/fat/games/NEOGEO` |
 | Neo Geo CD | `/media/fat/games/NeoGeo-CD`<br>`/media/fat/games/NEOGEO` |
 | Neo Geo MVS | `/media/fat/games/NEOGEO` |
@@ -2617,12 +2853,15 @@ system resolved on your own card, which is the answer for that card.
 | NES | `/media/fat/games/NES` |
 | NES Music | `/media/fat/games/NES` |
 | Nintendo 64 | `/media/fat/games/N64` |
+| Nokia N-Gage / QD | `/media/fat/games/NGage` |
 | OpenBOR | `/media/fat/games/OpenBOR` |
 | Orao | `/media/fat/games/ORAO` |
 | Oric | `/media/fat/games/Oric` |
 | PC (DOS) | `/media/fat/games/AO486`<br>`/media/fat/_DOS Games`<br>`/media/fat/_Win 3.1 Games`<br>`/media/fat/_Win 95 Games`<br>`/media/fat/_W95 Games` |
+| PC/AT 286 | `/media/fat/games/PCAT-286` |
 | PC/XT | `/media/fat/games/PCXT` |
 | PDP-1 | `/media/fat/games/PDP1` |
+| Philips VG5000µ | `/media/fat/games/VG5000` |
 | PICO-8 | `/media/fat/games/PICO-8` |
 | Playstation | `/media/fat/games/PSX` |
 | PMD 85-2A | `/media/fat/games/PMD85` |
@@ -2637,6 +2876,7 @@ system resolved on your own card, which is the answer for that card.
 | SNES | `/media/fat/games/SNES` |
 | SNES Music | `/media/fat/games/SNES` |
 | Specialist/MX | `/media/fat/games/SPMX` |
+| Sun SPARCstation 20 | `/media/fat/games/SunSparcStation` |
 | Super Gameboy | `/media/fat/games/SGB` |
 | SuperGrafx | `/media/fat/games/TGFX16` |
 | SuperVision | `/media/fat/games/SuperVision` |
@@ -2644,6 +2884,7 @@ system resolved on your own card, which is the answer for that card.
 | Tandy MC-10 | `/media/fat/games/AliceMC10` |
 | Tatung Einstein | `/media/fat/games/TatungEinstein` |
 | TI-99/4A | `/media/fat/games/TI-99_4A` |
+| Toshiba Pasopia 7 | `/media/fat/games/Pasopia7` |
 | TRS-80 | `/media/fat/games/TRS-80` |
 | TRS-80 CoCo 2 | `/media/fat/games/CoCo2` |
 | TS-1500 | `/media/fat/games/ZX81` |
@@ -2657,6 +2898,8 @@ system resolved on your own card, which is the answer for that card.
 | Vectrex | `/media/fat/games/VECTREX` |
 | Virtual Boy | `/media/fat/games/VirtualBoy` |
 | VTech CreatiVision | `/media/fat/games/CreatiVision` |
+| VTech Laser 310 | `/media/fat/games/Laser` |
+| VTech Laser 350/500/700 | `/media/fat/games/LASER500` |
 | WonderSwan | `/media/fat/games/WonderSwan` |
 | WonderSwan Color | `/media/fat/games/WonderSwan`<br>`/media/fat/games/WonderSwanColor` |
 | X68000 | `/media/fat/games/X68000` |
@@ -2852,9 +3095,15 @@ anything a core needs that is missing. It reports; I decide; it executes.
 
 ### Why does a core appear in MiSTer's menu but not in Degauss?
 
-Degauss's game library uses per-system definitions to recognise game folders,
-file formats and launch settings. It is not a direct copy of MiSTer's core
-menu, so an installed core may not yet have a dedicated game-library section.
+First, open **Options → Library → Check for System Catalogue Updates**.
+If an update is available, [install it and rebuild the affected system](#can-i-update-the-list-of-supported-systems-between-releases).
+This can help if a system is missing, its games don't appear or they launch
+incorrectly. MiSTer's menu lists cores. Degauss also needs a definition for
+each system to recognise its game folders, file formats and launch settings.
+
+If the catalogue is up to date, check the [system's folder, media formats
+and firmware requirements](https://github.com/giancarloerra/Degauss/issues/204).
+If you just added games to a supported system, [rebuild that system's list](#how-can-i-rebuild-just-one-system-instead-of-the-whole-library).
 
 To access the installed core directly:
 
@@ -2868,7 +3117,26 @@ leaving Degauss, but does not add an indexed game list or artwork section.
 Those require a system definition. Rebuilding the library or enabling
 **Show Systems with No Games** cannot add a missing definition.
 
+### Can I update the list of supported systems between releases?
+
+Yes. On your MiSTer, you can download the latest system catalogue compatible
+with your version of Degauss.
+
+1. Open **Options → Library → Check for System Catalogue Updates**.
+2. If an update is available, choose **Install**, then close and reopen Degauss.
+3. Go back to **Check for System Catalogue Updates**. Choose **Rebuild** for
+   your system if it's listed, even if the screen says **Catalogue is up to date**.
+   You don't need to rebuild the whole library.
+
+The check is manual. It updates system definitions, not FPGA cores, games,
+MiSTer Main or Degauss itself. If Degauss asks for a newer version, update
+Degauss first. A failed or offline check leaves the working catalogue in place.
+Degauss won't overwrite a custom `systems.toml`. [How catalogue updates work](docs/catalogue-revisions.md).
+
 ### How can I rebuild just one system instead of the whole library?
+
+If the system itself is missing, [check for a catalogue update](#can-i-update-the-list-of-supported-systems-between-releases)
+first. A rebuild looks for games using the definitions you already have.
 
 1. Enter the affected system, for example **Console → NES**.
 2. Press **X** and open **Actions → Library → Rebuild This System List**.
@@ -3258,11 +3526,97 @@ are embedded in the executable; the credentials file is never copied into
 `deploy/`.
 
 The repository ignores both that file and the local `screenscraper.toml`
-account file. The scraper invokes `curl` for verified HTTPS; normal browsing
-and every other feature remain in the static Rust binary.
+account file. The scraper, Discover with AI and manual catalogue updater use the
+card’s `curl` for HTTPS. Normal game browsing needs no provider account or internet connection.
 
 `MiSTer_Degauss` is built from its own repository, which carries the script
 that does it. That one is C++ and does need a cross-compiler.
+
+<a id="explore-with-ai-create-and-add-an-api-key"></a>
+
+## Discover with AI: create and add an API key
+
+**Discover with AI** is optional. Answers use GPT-6 Luna with OpenAI or Haiku 5.5
+with Claude. Choose one provider:
+
+- **OpenAI:** Open [OpenAI API Keys](https://platform.openai.com/api-keys) in
+  your API project. Select **Create new secret key**, name it `Degauss`,
+  create it and copy the key before closing the dialog.
+- **Claude (Anthropic):** Open [Claude Console API Keys](https://platform.claude.com/settings/keys).
+  Select **Create key**, name it `Degauss`, choose an expiration and set
+  **Linked account** to yourself. Select a workspace if needed, then create
+  and copy the key.
+
+On MiSTer, open **Options → Library → Discover with AI**. Choose your **Provider**,
+select **Set API key**, enter the key and confirm **Save key on this card**.
+To paste a long key instead, open Degauss Web Access over **HTTPS**, then
+**Settings → Library → Discover with AI**. Anyone who can read the card can
+read a saved key. **Clear saved key** removes it from Degauss; revoke it in
+the provider’s console if needed. Requests use your provider's API balance.
+If Degauss reports that its key file is invalid, rename
+`/media/fat/Scripts/.config/degauss/ai-keys.toml` to a backup, then re-enter
+your keys. Degauss does not overwrite an unreadable key file.
+
+Turn **Show on Home** on, then open **Discover with AI** on MiSTer Home or
+directly below **Explore Games** in the web navigation. Choose **I’m Feeling
+Lucky** for varied picks, what you do in each game and why to try it, or select
+a built-in topic. Choose **Ask quick question**, type your question and select **Send**
+to ask once without adding it to your saved prompts. To keep a question for later,
+press **X (Options) → Manage custom prompts** on MiSTer or choose **New custom prompt** in Web Access.
+Save a name and question, then select that name to run it. Both interfaces share
+the same saved prompts. You can also edit them in `degauss-user.toml`:
+
+```toml
+[ai_prompts]
+"Arcade to Amiga" = "Find arcade originals and their Amiga conversions and tell me what changed."
+```
+
+Finish saving hand edits to this file before saving a prompt on MiSTer or in Web Access.
+Degauss checks for changes immediately before replacing the file; other text editors do not share that check.
+
+Degauss asks before sharing your game titles and played/unplayed status with the selected provider.
+If you previously confirmed only the title upload, it asks once more and keeps the existing
+catalogue and conversation. A change to the title list also needs confirmation.
+Questions can refer naturally to play history, for example “Which arcade games
+have I never played?” There is no AI setting for this. The conversation receives
+platform/title play marks when they change or a new conversation starts, not
+dates, session logs or card paths. Playing a game does not re-upload the catalogue.
+The file contains one system heading and one line per title, not ROMs, paths or artwork.
+If Discover needs to rebuild this list, “Reading indexed games” counts the folders checked on your MiSTer. This is local work, before the provider is contacted. Restarting Degauss reuses the saved list when the index and title rules are unchanged.
+After replacing a ZIP, rebuild that system's list to update its games in Explore and Discover. Individual prompts do not reread the archive.
+Organiser links resolve to the real game. Regional copies and numbered dump revisions share one discovery title; different systems and named editions stay distinct. The ordinary library keeps the individual launch choices.
+Arcade discovery keeps the indexed game name and real names from alternate MRAs. Board revisions and forced 240p/480i versions can share a recommendation; the normal MRA is preferred when installed.
+The catalogue tells the provider what is installed. It uses its own game knowledge for recommendations, gameplay comparisons and history; you do not need scraped descriptions or genre tags. The provider decides which games to recommend and how many. Degauss checks each returned
+system and title against this catalogue before offering to launch it. Repeated
+recommendations for the same installed game appear once, in their original order.
+Discover shows the game title on MiSTer and web. It adds a filename to distinguish
+editions only when the answer shows two games with the same title on the same system. If a name has
+no installed match, the other games remain playable. Open **Unmatched recommendations**
+in the web result or in **X Actions** on MiSTer to see those names. If none match, the
+list opens automatically. Viewing it does not make another paid request. If the catalogue does
+not fit the model’s context or the account’s limits, Degauss reports that rather than sending a sample.
+
+Native Degauss and Web Access share the selected provider’s conversation. Subsequent
+questions reuse it without uploading the unchanged file. When a Claude thread expires,
+Degauss starts a new one using the same file; if the file itself has expired it uploads the catalogue again.
+Reusing an upload does not make subsequent questions free: the provider still counts input context.
+Claude also needs the catalogue text for its initial token count. After a count that fits, later questions do not resend it. If the first request is too large, a shorter question can be counted against the same uploaded file. If your Claude organization disables provider-held conversations, Degauss reports that instead of switching to stateless requests.
+
+Selecting a prompt sends its saved text unchanged, even if you select it twice. Only
+**Ask again** (beside **Back to prompts** on the web, or in **X Actions** on MiSTer results)
+appends a short note that you would likely prefer a different answer. **Last Prompt**
+reopens the latest answer, including a quick question, without another paid request.
+Older saved answers without a recorded question still open; select the original prompt to run it again.
+
+Artwork and launches stay on MiSTer. Results use the normal game browser: choose
+**Actions → Change View** for an AI-specific layout or keep the global layout. **Why this game?**
+shows the provider’s explanation. Web Access uses its independent **View as** setting.
+Hiding a game hides it from the displayed result without editing the saved answer.
+
+To find installed games like a particular title, highlight it on MiSTer, open
+**X Actions → Game → Game Information**, then press **A: Explore similar**. In
+Web Access, open the game's **Game information** and choose **Explore similar**.
+Opening the information alone does not make an AI request.
 
 ## Licence
 

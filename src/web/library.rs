@@ -14,6 +14,7 @@ use super::api::Error;
 
 pub struct Snapshot {
     pub library: explore::Request,
+    pub shared_catalogue: explore::SharedCatalogue,
     pub settings: settings::Settings,
     pub menu_root: PathBuf,
     pub history_path: PathBuf,
@@ -48,6 +49,7 @@ pub enum Operation {
         folder: Option<PathBuf>,
     },
     Game {
+        guide_id: Option<String>,
         system: String,
         launch: crate::browse::Launch,
         details_system: String,
@@ -164,6 +166,7 @@ impl Drop for Worker {
 
 struct SourceCache {
     signature: String,
+    ticket: Option<explore::disk::Ticket>,
     cache: Option<crate::cache::SystemCache>,
     live: Option<crate::browse::Library>,
     provider: Option<crate::artwork_pack::Provider>,
@@ -171,13 +174,15 @@ struct SourceCache {
 
 #[derive(Default)]
 struct LibraryState {
-    catalogue: Option<explore::Catalogue>,
     source: Option<(String, SourceCache)>,
+    #[cfg(test)]
+    before_source_read: Option<Box<dyn FnOnce() + Send>>,
     descriptions: crate::information_job::DescriptionCache,
     projection: Option<Projection>,
 }
 
 struct Projection {
+    catalogue: std::sync::Weak<explore::Catalogue>,
     query: explore::Query,
     matches: Vec<usize>,
     facets: Value,
@@ -255,15 +260,41 @@ impl LibraryState {
         &mut self,
         request: &explore::Request,
         source: &explore::Source,
+        cancelled: &AtomicBool,
     ) -> Result<&mut SourceCache, Error> {
         let signature = request.source_signature(source);
-        if self
-            .source
-            .as_ref()
-            .is_none_or(|(id, cache)| id != &source.id || cache.signature != signature)
+        let index = if source.pack.is_some() {
+            crate::cache::artwork_pack_system_path(&request.cache_dir, &source.id)
+        } else {
+            crate::cache::system_path(&request.cache_dir, &source.id)
+        };
+        let ticket = match explore::disk::system_read_ticket(&request.cache_dir, &index, cancelled)
         {
+            Ok(ticket) => ticket,
+            Err(problem) => {
+                crate::note(&format!(
+                    "Browser system cache identity unavailable: {problem}"
+                ));
+                None
+            }
+        };
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(Error::new("cancelled", "Operation cancelled."));
+        }
+        if self.source.as_ref().is_none_or(|(id, cache)| {
+            id != &source.id
+                || cache.signature != signature
+                // A rollback may restore the identical file after a transient
+                // miss. A miss belongs to its publication just as a hit does.
+                || cache.ticket != ticket
+                || (ticket.is_none() && (cache.cache.is_some() || index.is_file()))
+        }) {
             if let Some(problem) = &source.error {
                 return Err(error(problem));
+            }
+            #[cfg(test)]
+            if let Some(boundary) = self.before_source_read.take() {
+                boundary();
             }
             let (cache, provider) = if source.pack.is_some() {
                 let (cache, provider) = explore::read_source(request, source).map_err(error)?;
@@ -271,7 +302,8 @@ impl LibraryState {
             } else {
                 (
                     crate::cache::load_system_checked(&request.cache_dir, &source.id)
-                        .map_err(error)?,
+                        .map_err(error)?
+                        .map(|c| c.without_support_files(&source.config)),
                     None,
                 )
             };
@@ -279,6 +311,7 @@ impl LibraryState {
                 source.id.clone(),
                 SourceCache {
                     signature,
+                    ticket,
                     cache,
                     provider,
                     live: None,
@@ -290,7 +323,7 @@ impl LibraryState {
 
     fn read(
         &mut self,
-        mut snapshot: Snapshot,
+        snapshot: Snapshot,
         operation: Operation,
         cancelled: &AtomicBool,
         progress: impl FnMut(String),
@@ -330,6 +363,7 @@ impl LibraryState {
                 })
             }
             Operation::Game {
+                guide_id,
                 system,
                 launch,
                 details_system,
@@ -347,16 +381,22 @@ impl LibraryState {
                 {
                     return Err(error("This system's storage is unavailable."));
                 }
-                let cached = self.source(&snapshot.library, source)?;
-                let cache = cached
-                    .cache
-                    .as_ref()
-                    .ok_or_else(|| error("This system has no index. Rebuild its system list."))?;
-                let provider = cached.provider.clone();
-                let mut row=cache.folders.values().flat_map(|folder|&folder.rows).find(|row|matches!(&row.kind,Kind::Play(candidate) if candidate==&launch)).cloned().ok_or_else(||error("This game is no longer in the system index. Rebuild this system if it was moved."))?;
-                if let Some(provider) = &provider {
-                    provider.apply_prepared(std::slice::from_mut(&mut row));
-                }
+                let (mut row, provider) = if let Some(current) = snapshot
+                    .shared_catalogue
+                    .cached_game(&snapshot.library, source, &launch)
+                {
+                    current
+                } else {
+                    let cached = self.source(&snapshot.library, source, cancelled)?;
+                    let cache = cached.cache.as_ref().ok_or_else(|| {
+                        error("This system has no index. Rebuild its system list.")
+                    })?;
+                    let mut row=cache.folders.values().flat_map(|folder|&folder.rows).find(|row|matches!(&row.kind,Kind::Play(candidate) if candidate==&launch)).cloned().ok_or_else(||error("This game is no longer in the system index. Rebuild this system if it was moved."))?;
+                    if let Some(provider) = &cached.provider {
+                        provider.apply_prepared(std::slice::from_mut(&mut row));
+                    }
+                    (row, cached.provider.clone())
+                };
                 let details_source = snapshot
                     .library
                     .sources
@@ -413,7 +453,7 @@ impl LibraryState {
                     || is_favorite(&snapshot.favorites, &row);
                 Ok(Page {
                     entries: vec![entry(&system, &source.name, row, &[])],
-                    data: json!({"single_game":true,"notices":notices}),
+                    data: json!({"single_game":true,"notices":notices,"guide_id":guide_id}),
                 })
             }
             Operation::Browse {
@@ -432,7 +472,7 @@ impl LibraryState {
                     .iter()
                     .find(|source| source.id == system)
                     .ok_or_else(|| error("This system is not available."))?;
-                let cache = self.source(&snapshot.library, source)?;
+                let cache = self.source(&snapshot.library, source, cancelled)?;
                 let start = crate::browse::start_for(&source.config);
                 if trail.is_empty() {
                     trail.push(
@@ -472,6 +512,15 @@ impl LibraryState {
                 } else {
                     return Err(error("The selected Artwork Pack folder has not been prepared. Rebuild this system list."));
                 };
+                if system == "Arcade" && snapshot.settings.hide_missing_arcade_roms == Some(true) {
+                    crate::arcade_roms::filter(
+                        &snapshot.library.cache_dir,
+                        place,
+                        &source.config,
+                        &mut rows,
+                    )
+                    .map_err(error)?;
+                }
                 if let Some(provider) = &cache.provider {
                     provider.apply_prepared(&mut rows);
                 }
@@ -643,28 +692,32 @@ impl LibraryState {
                 let limit = page_limit(limit)?;
                 let names = snapshot.library.names;
                 let mra_filenames = snapshot.library.mra_filenames;
-                snapshot.library.previous = self.catalogue.take();
-                self.catalogue =
-                    explore::load(snapshot.library, cancelled, progress).map_err(error)?;
-                let catalogue = self
-                    .catalogue
-                    .as_ref()
+                let catalogue = snapshot
+                    .shared_catalogue
+                    .read(snapshot.library, cancelled, progress)
+                    .map_err(error)?
                     .ok_or_else(|| Error::new("cancelled", "Operation cancelled."))?;
-                if catalogue.rebuilt
-                    || self.projection.as_ref().is_none_or(|projection| {
-                        projection.query != query
-                            || projection.names != names
-                            || projection.mra_filenames != mra_filenames
-                    })
-                {
-                    let matches = query.matching(catalogue);
-                    let facets: BTreeMap<_,_> = explore::Facet::ALL.into_iter().map(|facet| (facet.label(),query.choices(catalogue,facet).into_iter().map(|choice| json!({"label":choice.label(),"count":choice.count,"criterion":choice.criterion})).collect::<Vec<_>>())).collect();
+                let source = Arc::downgrade(&catalogue.data);
+                if !query.play_history.is_all() {
+                    if let Some(problem) = &catalogue.played_error {
+                        return Err(error(problem));
+                    }
+                }
+                if self.projection.as_ref().is_none_or(|projection| {
+                    !source.ptr_eq(&projection.catalogue)
+                        || projection.query != query
+                        || projection.names != names
+                        || projection.mra_filenames != mra_filenames
+                }) {
+                    let matches = query.matching(&catalogue);
+                    let facets: BTreeMap<_,_> = explore::Facet::ALL.into_iter().map(|facet| (facet.label(),query.choices(&catalogue,facet).into_iter().map(|choice| json!({"label":choice.label(),"count":choice.count,"criterion":choice.criterion})).collect::<Vec<_>>())).collect();
                     let letters = letter_offsets(
                         matches
                             .iter()
                             .map(|at| catalogue.entries[*at].row.name.as_str()),
                     );
                     self.projection = Some(Projection {
+                        catalogue: source,
                         query: query.clone(),
                         matches,
                         facets: json!(facets),
@@ -706,7 +759,7 @@ impl LibraryState {
                     .collect();
                 Ok(Page {
                     entries,
-                    data: json!({"total":matches.len(),"offset":offset,"limit":limit,"letters":projection.letters,"facets":projection.facets,"notices":catalogue.omitted,"query":query}),
+                    data: json!({"total":matches.len(),"offset":offset,"limit":limit,"letters":projection.letters,"facets":projection.facets,"notices":catalogue.omitted,"warnings":catalogue.save_error.as_slice(),"query":query}),
                 })
             }
             Operation::History => {
@@ -796,6 +849,82 @@ impl LibraryState {
             }
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn check_restored_index_after_web_miss(request: &explore::Request) {
+    let source = request.sources.iter().find(|s| s.id == "NES").unwrap();
+    let dir = &request.cache_dir;
+    let index = crate::cache::system_path(dir, &source.id);
+    let marker = dir.join("explore-catalogue.generation");
+    let backup = index.with_extension("rollback-test");
+    let stop = AtomicBool::new(false);
+    for tracked in [true, false] {
+        drop(explore::disk::before_source_write(dir).unwrap());
+        if !tracked {
+            std::fs::create_dir(&marker).unwrap();
+        }
+        let before = index.metadata().unwrap();
+        let signature = request.source_signature(source);
+        let (send, receive) = mpsc::channel();
+        let (pending, from, back) = (dir.clone(), index.clone(), backup.clone());
+        let mut worker = LibraryState {
+            before_source_read: Some(Box::new(move || {
+                let guard = explore::disk::before_source_write(&pending).unwrap();
+                assert!(!back.exists());
+                std::fs::rename(&from, &back).unwrap();
+                assert_eq!(
+                    std::fs::rename(from.with_extension("unstaged"), &from)
+                        .unwrap_err()
+                        .kind(),
+                    std::io::ErrorKind::NotFound
+                );
+                send.send(guard).unwrap();
+            })),
+            ..Default::default()
+        };
+        let missed = worker.source(request, source, &stop).unwrap();
+        assert!(missed.cache.is_none() && !index.exists());
+        assert_eq!(missed.ticket.is_some(), tracked);
+        let held = receive.try_recv().unwrap();
+        std::fs::rename(&backup, &index).unwrap();
+        drop(held);
+        assert_eq!(
+            index.metadata().unwrap().modified().unwrap(),
+            before.modified().unwrap()
+        );
+        assert_eq!(signature, request.source_signature(source));
+        assert!(
+            worker
+                .source(request, source, &stop)
+                .unwrap()
+                .cache
+                .is_some(),
+            "restored index must replace the transient miss (tracked: {tracked})"
+        );
+        if !tracked {
+            std::fs::remove_dir(&marker).unwrap();
+        }
+    }
+    // Genuinely unindexed browsing still reuses its live library instead of
+    // trying to open the same absent system file for every page.
+    let held = explore::disk::before_source_write(dir).unwrap();
+    std::fs::rename(&index, &backup).unwrap();
+    drop(held);
+    let mut worker = LibraryState::default();
+    assert!(worker
+        .source(request, source, &stop)
+        .unwrap()
+        .cache
+        .is_none());
+    let count = crate::cache::SYSTEM_CACHE_READS.get();
+    assert!(worker
+        .source(request, source, &stop)
+        .unwrap()
+        .cache
+        .is_none());
+    assert_eq!(crate::cache::SYSTEM_CACHE_READS.get(), count);
+    std::fs::rename(backup, index).unwrap();
 }
 
 #[cfg(test)]

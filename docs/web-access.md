@@ -108,7 +108,7 @@ images. Text, QR codes, original image files and MiSTer's display are unchanged.
 
 The browser has its own navigation. Browsing on a phone does not move the
 selection on the MiSTer display. **Remote Control** deliberately sends the native
-navigation/actions buttons. Physical controller capture/testing and visual
+navigation buttons and offers **Start Attract Mode** for the MiSTer display. Attract Mode is not a web Home tile. Physical controller capture/testing and visual
 screen calibration still use the MiSTer display and hardware.
 
 Organisation edits do not move, rename, upload or delete ROMs. There is no general
@@ -175,12 +175,16 @@ state before changing it again.
 
 ### Command catalogue
 
-`?` means optional or null. All settings edits below that take `revision` use the
-current revision from their editor's read response. Commands reject unknown fields.
+`?` means the field may be omitted. Send `null` only where the [OpenAPI schema](../web/openapi.json)
+allows it. The legacy boolean `whole` on `ai-generate` remains accepted; both values use the full catalogue.
+For settings edits, use the current `revision` from the editor's read response.
+Commands reject unknown fields.
 
 | Area | Commands and additional fields |
 | --- | --- |
 | State | `state`, `systems`, `options` |
+| Discover with AI | `ai-guides` (status, prompts and last answer); `ai-setup` (`revision`, `enabled`, `provider`); `ai-key` (`revision`, `provider`, `key`, `accept_card_storage`, **HTTPS only**); `ai-prompt` (`name`, `previous?`, `text?`); `ai-generate` (`question`, `whole?`); `ai-ask-again` (`answer_id`); `ai-confirm` (`estimate_id`); `ai-cancel` (`operation_id`) |
+| System catalogue | `catalogue-status` (local state only); `catalogue-check` (explicit GitHub request); `catalogue-install` (send the offered numeric `catalogue_revision` as `revision`; if `catalogue_revision_exact` is also present, JavaScript clients should send that decimal string instead to avoid rounding); `catalogue-cancel` |
 | Connection | `web-settings`; `web-settings-save` (`revision`, `config`, `password?`); `web-certificate-renew` |
 | Library | `browse` (`system`, `folder?`, `offset?`, `limit?`, `search?`, `filters?`); `game` (`id`); `history` |
 | Explore | `explore` (`query`, `offset?`, `limit?`); `random` (`query?`, `folder?`, `favorites_only?`) |
@@ -194,7 +198,7 @@ current revision from their editor's read response. Commands reject unknown fiel
 | Pack matching | `pack-matches` (`game`, `search?`); `pack-match-save` (`revision`, `game`, `choice?`) |
 | Favourites | `favorite-folders`; `favorite-add` (`game`, `folder?`, `name?`); `favorite-remove` (`game`); `favorite-folder-create` (`name`); `favorite-folder-rename` (`folder`, `name`); `favorite-folder-delete` (`folder`) |
 | Images | `images`; `image-choose` (`revision`, `target`, `image?`) |
-| Core choice | `cores` (`category?`); `core-choices` (`system`, `game?`); `core-select` (`revision`, `system`, `game?`, `family?`, `version?`) |
+| Core choice | `cores` (`category?`); `core-choices` (`system`, `game?`); `core-select` (`revision`, `system`, `game?`, `family?`, `version?`); `game-core-version` (`revision`, `system`, `game`, `version`) |
 | Core Updates | `core-updates` (`begin?`, `refresh?`); `core-update` (`key`); `core-updates-seen` (`snapshot`) |
 | Controllers | `controllers`; `controller-save` (`revision`, `id`, `profile`) |
 | Settings | `option-adjust` (`revision`, `option`, `delta`); `reset` (`revision`, `kind`); `ini-profiles`; `ini-switch` (`slot`) |
@@ -202,6 +206,45 @@ current revision from their editor's read response. Commands reject unknown fiel
 | Work | `rebuild` (`system?`); `job` (`id`); `cancel` (`id`) |
 
 ### Native data contracts
+
+- **Discover with AI:** Provider values are `OpenAi` and `Claude`. A `warnings`
+  array reports a search-cache write problem separately from a failed request;
+  readable games remain available. Read `ai-guides` for
+  `configured` (a boolean, never the key), `busy`, `confirm`, `error`, and
+  `guide`. The first upload, a changed title catalogue, or a session approved before the notice mentioned play status stops at `confirm`. Show the notice naming titles and played/unplayed status; follow-ups reuse the provider file and conversation. After user approval, send `ai-confirm` with the `estimate_id`
+  from that exact estimate. When `web_controls` is false, a native-owned request can be watched from the browser, but must be confirmed or cancelled on MiSTer. Pass the displayed `operation_id` to cancel a browser-owned request. An old
+  confirmation or cancellation never applies to a later request, including after a game launch and return.
+  If custom prompts cannot be read, `prompts` is null and `prompts_error` explains why.
+  `lucky_prompt` supplies the same discovery brief used by the native button;
+  a completed `game` response for a playable title also includes `similar_question`
+  when AI is enabled and kiosk mode is unlocked. To request recommendations like
+  that game, send the supplied text as `question` in `ai-generate` after selection.
+  Reading `game` does not start generation.
+  Explore and saved collections accept `query.play_history`: `all` (default), `played` or `unplayed`. These are local library filters. `ai-generate` takes the ordinary question without a play-history switch.
+  **Ask quick question** uses `ai-generate` directly; it does not call `ai-prompt`
+  or add a saved prompt. A successful answer becomes Last Prompt and can be repeated.
+  When the displayed answer has an `ask_again_id`, send it as the `answer_id` of
+  `ai-ask-again` to repeat that question with a short request for different picks. A regular `ai-generate` sends the question unchanged, even when repeated. Both use the full catalogue and the provider chooses how many recommendations to return. An outdated answer ID is rejected, and an older saved
+  answer without its original question does not offer Ask again.
+  The answer’s `games` array contains only installed matches with playable IDs; repeat
+  mentions of the same game are omitted after the first. `unmatched` lists
+  provider names as `{system, title}` only; these entries have no ID, artwork or launch action.
+  In `ai-guides`, `unsaved` marks a result available only until this frontend closes. Game IDs and art
+  URLs belong to this frontend session. `ai-prompt` with null `previous` creates
+  a prompt; send its existing text to edit it, or null `text` to delete it.
+  For `ai-key`, pass the `key_revision` returned by the displayed `ai-guides`
+  response as `revision`; an empty key clears the credential. A key edit does not
+  invalidate other open settings editors. Kiosk locking
+  prevents making paid requests and changing the configuration.
+
+- **Per-game core choices:** On opening a game's Actions, request
+  `core-choices` with its registered system and game IDs. Show the family
+  picker when `choose_family` is true and the version picker when `eligible`
+  is true. `family` and `game_version` are the saved game selections;
+  `version` is the system selection. Use the available rows from `families`
+  or `versions`, display any `version_notice`, and keep **Use System Setting**
+  available for a removed build. Send `game-core-version` with `null` to clear
+  the game version; `core-select` with a game changes its family only.
 
 - **Live presentation:** `state` returns `theme`, `font`, `text_size` and
   `crt_images`. The latter is the native CRT Image Effect preference for browser
@@ -219,13 +262,18 @@ current revision from their editor's read response. Commands reject unknown fiel
   `fields` map keyed by Genre, Year, Players, Language, Developer or Publisher.
   Use criteria returned by the facet response. A known criterion is
   `{"Known":{"label":"…","key":"…"}}`; unknown is `"Unknown"`.
+  For Players, `4` matches games that can be played by a group of four and
+  `4+` matches games that support at least four. Both include metadata such as
+  `1-4`. A bounded range selected as a filter still matches that source label.
+  Explore facet counts use the same rules as the returned games.
 - **Home edit:** tagged `operation` is `add`, `folder`, `rename`, `remove`, `move`,
   `reorder` or `visibility`. Add uses a registered `target`, `name` and optional
   `parent`; folder creates a named folder; move uses `id` and `parent`; reorder
   supplies the complete ordered `keys` for a `folder`; visibility uses `key` and
   `visible`. Removing a personal folder removes references beneath it, not games.
 - **Views:** `definition` uses `name`, `template`, `panels`, `columns` and `rows`.
-  Templates are `columns`, `split-right`, `split-left`, `stacked`. Panel types are
+  Templates are `columns`, `split-right`, `split-left`, `stacked`, and
+  `stacked-split` (one full-width panel above two side-by-side panels). Panel types are
   `list`, `artwork`, `short-information`, `full-information`. Splits are 20–80
   percent. The UI offers the valid native choices. A null assignment target is
   global; `home`, `explore`, `history`, `cores`, `cores:<installed category>` or a
@@ -240,6 +288,10 @@ current revision from their editor's read response. Commands reject unknown fiel
 - **Controller profiles:** use the complete `custom` and `bindings` object returned
   by `controllers`. Bindings map native role names to arrays of `{code,label}`.
   Only already captured controllers can be edited; hardware capture stays native.
+- **Manual search:** send a title as the `term` in `scraper-search`. With
+  ScreenScraper, `id:114416` looks up M.U.L.E. for Commodore 64 directly.
+  The result must belong to the selected game's system. Preview and save
+  the match as for a title search. Libretro still uses titles.
 - **Scraper settings:** edit the typed `values` returned by `scraper-settings`.
   Credentials are never returned. A new ScreenScraper password requires explicit
   acknowledgement of the existing plaintext-on-card credential storage contract.
@@ -251,11 +303,14 @@ current revision from their editor's read response. Commands reject unknown fiel
   Opening the browser alone does not mark an unseen change as seen.
 - **Options:** use IDs returned by `options`; adjustable options accept delta
   `-1` or `1`. Dedicated editors use their corresponding commands. Reset kind is
-  `view-selections` or `hidden`. Game core versions remain per-system; a game
-  override selects a compatible family.
+  `view-selections` or `hidden`.
 - **Upload:** `POST /api/v1/upload/{target}` with raw PNG/JPEG bytes, session,
   CSRF and `X-Degauss-Revision`. A game target writes its Gamelist image. A Home
-  entry/category/system target imports a logo and chooses it after validation.
+  entry, category, system or library-folder target imports a logo and chooses
+  it after validation. On a folder, **Choose image** can also use an existing
+  logo; **Use default image** clears only that folder's assignment. The
+  `image-choose` command uses the same folder target and the handle from
+  `images`; use `image: null` to clear it.
 
 Web state is stored beside Degauss settings in `web-access/`, including the salted
 password hash, remembered-session records and HTTPS identity/private key. Keep

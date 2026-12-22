@@ -43,10 +43,12 @@ the pinned backend and validate it before shipping another Degauss release.
 
 ## Sources and compatibility
 
-- RA Main v1.16.0: commit `69f1249065f1ff3d04f5f9242355a1d5475170fe`
-  from https://github.com/odelot/Main_MiSTer/tree/69f1249065f1ff3d04f5f9242355a1d5475170fe.
+- [RA Main v1.18.0](https://github.com/odelot/Main_MiSTer/releases/tag/v1.18.0):
+  [`ecb68b761d0da9bd628a4b98b99ef3d6470c96c6`](https://github.com/odelot/Main_MiSTer/tree/ecb68b761d0da9bd628a4b98b99ef3d6470c96c6).
+  Long achievement checks now yield to CD reads on PSX, Saturn, Mega CD,
+  PC Engine CD and Neo Geo CD.
 - Source archive SHA-256:
-  `81b7bf0289bb3d7aefe478a2209bea073881dac7d3d859e610ede47ddfaf5ffe`.
+  `842924dc1c0f5662e5cb9f68327223ee26b6ea359e7b475865601c694a734c06`.
 - Degauss integration base: commit `809893ddb8e3f7f40797579e0ed8178b03d558f8`
   from https://github.com/giancarloerra/Degauss-Main.
   The patch omits its unrelated input.cpp blank-line removal.
@@ -74,6 +76,13 @@ transfer path runs. This includes PCXT's PCjr cartridge slots; hidden or disable
 selectors follow normal Main's handling. A visible but disabled match is
 skipped. Existing SNES and NES launchers that target the first loader with
 a different slot number continue to work without edits or a library rebuild.
+
+The `media.patch` brings PC/AT 286 disk handling, the additional Apple IIGS
+drives and the shadow mask whitespace check into line with Standard Main.
+
+The `crt-only.patch` implements the same `degauss_crt_only` option as Standard
+Main, while leaving RetroAchievements Main's normal HDMI reconnect and
+core handling in place outside Degauss.
 The first row must accept the requested media type.
 A separate `tls.patch` changes only the active HTTP transport and
 adds a real-curl host test. It removes certificate-verification bypass, requires

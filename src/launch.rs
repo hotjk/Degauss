@@ -243,6 +243,42 @@ fn companion_for(rule: &LaunchRule, game: &Path) -> Result<Option<PathBuf>> {
     Ok(found.into_iter().next())
 }
 
+fn media_companion(
+    system: &SystemConfig,
+    rule: &LaunchRule,
+    game: &Path,
+) -> Result<Option<PathBuf>> {
+    if system.is_sc3000()
+        && rule.index == 2
+        && game
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("wav") || ext.eq_ignore_ascii_case("bit"))
+    {
+        let mut roots: Vec<_> = std::iter::once(&system.path)
+            .chain(&system.extra_paths)
+            .map(Path::new)
+            .collect();
+        roots.sort_by_key(|root| !game.starts_with(root));
+        for root in roots {
+            let basic = root.join("BASIC.rom");
+            match std::fs::metadata(&basic) {
+                Ok(meta) if meta.is_file() => return Ok(Some(basic)),
+                Ok(_) => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    return Err(DegaussError::io(
+                        "reading SC-3000 BASIC cartridge",
+                        &basic,
+                        e,
+                    ))
+                }
+            }
+        }
+        return Err(DegaussError::unsupported("SC-3000 tape", "Put your BASIC cartridge in games/SC3000 as BASIC.rom, or use an MGL that mounts both the cartridge and tape."));
+    }
+    companion_for(rule, game)
+}
+
 /// Encode text back to ISO-8859-1, the way AmigaVision wrote it.
 ///
 /// The listings are Latin-1 and are read by mapping each byte to the code
@@ -536,6 +572,9 @@ fn check_descriptor_core(launcher: &Path, menu_root: &Path) -> Result<()> {
                 ),
             ));
         }
+        if extension.eq_ignore_ascii_case("mgl") {
+            crate::core_variants::check_computer_media_launcher(launcher, &rbf, menu_root)?;
+        }
     }
     Ok(())
 }
@@ -695,6 +734,7 @@ pub fn favorite_mgl(system: &SystemConfig, game: &Path) -> Result<Option<String>
             return Ok(None);
         }
     }
+    validate_svi_disk(system, game)?;
     let rule = rule_for(system, game)?;
     let absolute = game.to_str().ok_or_else(|| {
         DegaussError::unsupported(
@@ -703,7 +743,7 @@ pub fn favorite_mgl(system: &SystemConfig, game: &Path) -> Result<Option<String>
         )
     })?;
     let mut items = Vec::new();
-    if let Some(companion) = companion_for(rule, game)? {
+    if let Some(companion) = media_companion(system, rule, game)? {
         if let Some(path) = companion.to_str() {
             let mut extra = MglItem::new(rule, path)?;
             extra.index = rule.companion_index.unwrap_or(rule.index);
@@ -726,7 +766,40 @@ pub fn favorite_mgl(system: &SystemConfig, game: &Path) -> Result<Option<String>
 /// file no rule covers, since Main hands whatever fills the Neo Geo file
 /// slot to its ROM-set loader. In every other system a file without a
 /// rule is refused rather than guessed at.
+fn mac_iici_img_roles<'a>(
+    system: &'a SystemConfig,
+    game: &Path,
+) -> Option<(&'a LaunchRule, &'a LaunchRule)> {
+    if crate::systems::undated_core_stem(&system.rbf).eq_ignore_ascii_case("_Computer/MacIIci")
+        && game
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("img"))
+    {
+        let floppy = system.rule_for(game)?;
+        if floppy.index != 0 || !floppy.kind.eq_ignore_ascii_case("s") || floppy.rbf.is_some() {
+            return None;
+        }
+        let scsi = system.launch.iter().find(|r| {
+            r.index == 2
+                && r.kind.eq_ignore_ascii_case("s")
+                && r.rbf.is_none()
+                && r.extensions.iter().any(|e| e.eq_ignore_ascii_case("img"))
+        })?;
+        return Some((floppy, scsi));
+    }
+    None
+}
 fn rule_for<'a>(system: &'a SystemConfig, game: &Path) -> Result<&'a LaunchRule> {
+    if let Some((floppy, scsi)) = mac_iici_img_roles(system, game) {
+        return Ok(if mac_iici_floppy_image(game)? {
+            floppy
+        } else {
+            scsi
+        });
+    }
+    if let Some(ext) = apple_disk_extension(system, game) {
+        return apple_disk_rule(system, game, ext, false);
+    }
     system
         .rule_for(game)
         .or_else(|| crate::neogeo::romset_rule(system))
@@ -740,6 +813,392 @@ fn rule_for<'a>(system: &'a SystemConfig, game: &Path) -> Result<&'a LaunchRule>
                 ),
             )
         })
+}
+
+pub(crate) fn msx1_extra_rule<'a>(
+    system: &'a SystemConfig,
+    game: &Path,
+) -> Option<&'a crate::config::LaunchRule> {
+    let ext = game.extension()?.to_str()?;
+    if !crate::systems::undated_core_stem(&system.rbf).eq_ignore_ascii_case("_Computer/MSX1")
+        || !(ext.eq_ignore_ascii_case("cas") || ext.eq_ignore_ascii_case("vhd"))
+        || system.rule_for(game).is_some()
+    {
+        return None;
+    }
+    system
+        .compatible_cores
+        .iter()
+        .find(|p| p.id == "unified-msx")?
+        .launch
+        .iter()
+        .find(|r| r.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)))
+}
+
+fn msx1_extra_family(
+    system: &SystemConfig,
+    game: &Path,
+    root: &Path,
+    choice: Option<&str>,
+    version: Option<&str>,
+    ra: bool,
+) -> Result<Option<SystemConfig>> {
+    if msx1_extra_rule(system, game).is_none() {
+        return Ok(None);
+    }
+    if choice.is_some_and(|c| c != "unified-msx") {
+        return Err(DegaussError::unsupported(
+            "MSX1 media",
+            "This format needs the unified MSX profile.",
+        ));
+    }
+    let family =
+        crate::launch_cores::resolve_for_version(system, root, Some("unified-msx"), version, ra)?;
+    if family.rule_for(game).is_none() {
+        return Err(DegaussError::unsupported(
+            "MSX1 media",
+            "No unified profile rule for this format.",
+        ));
+    }
+    Ok(Some(family))
+}
+
+/// Read disk headers only for the shipped drive combinations, in declared
+/// order. Custom slots, alternate cores and single-drive rules take priority.
+fn apple_disk_extension<'a>(system: &SystemConfig, path: &'a Path) -> Option<&'a str> {
+    let core = crate::systems::undated_core_stem(&system.rbf);
+    let ext = path.extension()?.to_str()?;
+    let slots: &[u8] = if core.eq_ignore_ascii_case("_Computer/Apple-Lisa")
+        && (ext.eq_ignore_ascii_case("img") || ext.eq_ignore_ascii_case("image"))
+    {
+        &[0, 1]
+    } else if core.eq_ignore_ascii_case("_Computer/Apple-IIgs") {
+        if ext.eq_ignore_ascii_case("po") || ext.eq_ignore_ascii_case("2mg") {
+            &[0, 2, 3]
+        } else if ext.eq_ignore_ascii_case("dsk") {
+            &[3, 2]
+        } else if ext.eq_ignore_ascii_case("woz") {
+            &[2, 3]
+        } else {
+            return None;
+        }
+    } else {
+        return None;
+    };
+    let mut candidates = system
+        .launch
+        .iter()
+        .filter(|r| r.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)));
+    for &slot in slots {
+        let rule = candidates.next()?;
+        if rule.index != slot || !rule.kind.eq_ignore_ascii_case("s") || rule.rbf.is_some() {
+            return None;
+        }
+    }
+    candidates.next().is_none().then_some(ext)
+}
+
+// Only the selected profile can decide what fits its drives. The shipped
+// Apple combinations above have no per-format core to take precedence.
+fn apple_disk_needs_profile(system: &SystemConfig, game: &Path) -> bool {
+    !system.compatible_cores.is_empty() && apple_disk_extension(system, game).is_some()
+}
+
+fn apple_disk_rule<'a>(
+    system: &'a SystemConfig,
+    path: &Path,
+    ext: &str,
+    keep_smartport: bool,
+) -> Result<&'a LaunchRule> {
+    let (size, head) = disk_header::<128>(path)?;
+    let slot = if crate::systems::undated_core_stem(&system.rbf)
+        .eq_ignore_ascii_case("_Computer/Apple-Lisa")
+    {
+        // Raw, untagged and tagged Disk Copy 4.2 sizes, including padded Twiggy.
+        match size {
+            409600 | 409684 | 419284 | 819200 | 819284 | 838484 | 871424 | 871508 | 891932
+            | 892928 => 1,
+            _ if size > 0 && size % 532 == 0 && size / 532 <= 16_777_214 => 0,
+            _ => {
+                return Err(DegaussError::unsupported(
+                    "Lisa image",
+                    "expected a Sony or Twiggy floppy or a 532-byte-block ProFile disk",
+                ))
+            }
+        }
+    } else {
+        iigs_slot(&head, size, ext, keep_smartport)?
+    };
+    system
+        .launch
+        .iter()
+        .find(|rule| {
+            rule.index == slot
+                && rule.rbf.is_none()
+                && rule.kind.eq_ignore_ascii_case("s")
+                && rule.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext))
+        })
+        .ok_or_else(|| {
+            DegaussError::unsupported("Apple disk", format!("no S{slot} rule for .{ext}"))
+        })
+}
+
+// Match Main’s 128-byte IIgs format probe, including 2IMG lengths given as blocks.
+fn iigs_slot(head: &[u8; 128], size: u64, ext: &str, keep_smartport: bool) -> Result<u8> {
+    let le = |i: usize| u32::from_le_bytes(head[i..i + 4].try_into().unwrap()) as u64;
+    let bad = || {
+        DegaussError::unsupported(
+            "Apple IIGS image",
+            "unrecognised disk layout for this drive",
+        )
+    };
+    if head.starts_with(b"WOZ1") || head.starts_with(b"WOZ2") {
+        let mut at = 12;
+        while at + 8 <= head.len() && (at + 8) as u64 <= size {
+            let len = le(at + 4);
+            if len > size - (at + 8) as u64 {
+                return Err(bad());
+            }
+            if &head[at..at + 4] == b"INFO" && len >= 2 {
+                return match head.get(at + 9) {
+                    Some(1) => Ok(3),
+                    Some(2) => Ok(2),
+                    _ => Err(bad()),
+                };
+            }
+            if len > head.len() as u64 {
+                break;
+            }
+            at += 8 + len as usize;
+        }
+        return Err(bad());
+    }
+    if ext.eq_ignore_ascii_case("woz") {
+        return Err(bad());
+    }
+    let data = if head.starts_with(b"2IMG") {
+        let bytes = if le(28) == 0 { le(20) * 512 } else { le(28) };
+        if head[8..10] != [64, 0] || le(24) < 64 || le(24) + bytes > size {
+            return Err(bad());
+        }
+        match (le(12), bytes) {
+            (2, 232960) | (0, 143360) => return Ok(3),
+            // Main exposes the declared payload, even for a partial last
+            // SmartPort block. Never count trailing 2MG metadata as disk data.
+            (1, length) if !length.is_multiple_of(512) && !ext.eq_ignore_ascii_case("dsk") => {
+                return Ok(0)
+            }
+            (1, length) => length,
+            _ => return Err(bad()),
+        }
+    } else {
+        let dc_len = u32::from_be_bytes(head[64..68].try_into().unwrap()) as u64;
+        let tags = u32::from_be_bytes(head[68..72].try_into().unwrap()) as u64;
+        if head[0] <= 63
+            && head[82..84] == [1, 0]
+            && dc_len != 0
+            && dc_len.is_multiple_of(512)
+            && tags.is_multiple_of(12)
+            && dc_len + tags + 84 == size
+        {
+            dc_len
+        } else {
+            size
+        }
+    };
+    match data {
+        // Raw ProDOS and format-1 2MG disks can also be explicitly mounted
+        // on SmartPort. WOZ, DOS-order and NIB containers returned above.
+        143360 | 819200 if keep_smartport => Ok(0),
+        819200 => Ok(2),
+        143360 => Ok(3),
+        // 455 ProDOS blocks have the same length as a NIB floppy. NIB
+        // files use their own rule; 2MG format 2 was handled above.
+        232960 if ext.eq_ignore_ascii_case("dsk") => Ok(3),
+        length if length > 0 && length % 512 == 0 && !ext.eq_ignore_ascii_case("dsk") => Ok(0),
+        _ => Err(bad()),
+    }
+}
+
+/// Read only the drive-identification bytes. Keep the same ZIP handling as Mac IIci.
+fn disk_header<const N: usize>(path: &Path) -> Result<(u64, [u8; N])> {
+    use std::io::Read;
+    let mut h = [0u8; N];
+    let size = if let Some((archive, _)) = crate::zip::split_member_path(path) {
+        let entry = crate::zip::validate_member_for_launch(path)?;
+        // A partitioned hard disk can have exactly the size of a raw floppy.
+        // Read the same small header as an unpacked file, never extract the disk.
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("unzip")
+            .arg("-p")
+            .arg(&archive)
+            .arg(crate::misterzine::literal_unzip_member_pattern(&entry.name))
+            .env_remove("UNZIP")
+            .env_remove("UNZIPOPT")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| DegaussError::io("opening zipped disk header", path, e))?;
+        let read = child
+            .stdout
+            .take()
+            .expect("piped stdout")
+            .read_exact(&mut h);
+        let _ = child.kill();
+        child
+            .wait()
+            .map_err(|e| DegaussError::io("closing zipped disk header", path, e))?;
+        read.map_err(|e| DegaussError::io("reading zipped disk header", path, e))?;
+        entry.size
+    } else {
+        let mut f = std::fs::File::open(path)
+            .map_err(|e| DegaussError::io("opening disk image", path, e))?;
+        let size = f
+            .metadata()
+            .map_err(|e| DegaussError::io("reading disk image size", path, e))?
+            .len();
+        if size >= N as u64 {
+            f.read_exact(&mut h)
+                .map_err(|e| DegaussError::io("reading disk image header", path, e))?;
+        }
+        size
+    };
+    Ok((size, h))
+}
+
+fn mac_iici_floppy_image(path: &Path) -> Result<bool> {
+    // se30_flp_loader supports four raw sizes and an 84-byte DiskCopy 4.2
+    // header. Plain hard-disk images may share the .img extension.
+    const RAW: [u64; 4] = [409600, 819200, 737280, 1474560];
+    let (size, h) = disk_header::<84>(path)?;
+    if size < 84 {
+        return Err(DegaussError::unsupported(
+            "Mac IIci image",
+            "too short for a floppy or hard disk",
+        ));
+    }
+    if h.starts_with(b"ER") {
+        return Ok(false);
+    }
+    if (1..=63).contains(&h[0]) && h[82..84] == [1, 0] {
+        let data = u32::from_be_bytes(h[64..68].try_into().unwrap()) as u64;
+        return Ok(matches!(
+            (data, h[80]),
+            (409600 | 819200, 0 | 1) | (737280 | 1474560, 2 | 3)
+        ) && size >= 84 + data);
+    }
+    Ok(RAW.contains(&size))
+}
+
+/// MiSTer Main reads status from the setname's CFG, while same_dir keeps
+/// the FM-7 ROM directory. Do not write the FM-7/FM77AV configuration.
+fn fm8_profile_file(root: &Path) -> Result<Option<(PathBuf, Vec<u8>)>> {
+    let dest = root.join("config/DegaussFM8_v4.CFG");
+    let original = root.join("config/FM-7_v4.CFG");
+    match std::fs::symlink_metadata(&dest) {
+        Ok(m) if !m.is_file() => {
+            return Err(DegaussError::unsupported(
+                "FM-8 machine profile",
+                "the private profile must be a regular file; no settings were changed",
+            ));
+        }
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(DegaussError::io("checking FM-8 machine profile", &dest, e));
+        }
+        _ => {}
+    }
+    let read_status = |path: &Path| -> std::io::Result<Vec<u8>> {
+        use std::io::Read;
+        let mut open = std::fs::OpenOptions::new();
+        open.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            open.custom_flags(libc::O_NONBLOCK | if path == dest { libc::O_NOFOLLOW } else { 0 });
+        }
+        let f = open.open(path)?;
+        if !f.metadata()?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "expected a regular 16-byte machine profile",
+            ));
+        }
+        let mut bytes = Vec::with_capacity(17);
+        f.take(17).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    let mut bytes = match read_status(&dest) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match read_status(&original) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![0; 16],
+            Err(e) => return Err(DegaussError::io("reading base FM-7 profile", &original, e)),
+        },
+        Err(e) => return Err(DegaussError::io("reading FM-8 profile", &dest, e)),
+    };
+    if bytes.len() != 16 {
+        return Err(DegaussError::unsupported(
+            "FM-8 machine profile",
+            "unrecognised status file; existing settings were not changed",
+        ));
+    }
+    if bytes[2] & 0x80 == 0 && bytes[3] & 1 != 0 && dest.is_file() {
+        return Ok(None);
+    }
+    bytes[2] &= 0x7f;
+    bytes[3] |= 1;
+    Ok(Some((dest, bytes)))
+}
+
+fn uses_fm8_profile(family: &SystemConfig) -> bool {
+    family.setname.as_deref() == Some("DegaussFM8")
+        && crate::systems::undated_core_stem(&family.rbf).eq_ignore_ascii_case("_Computer/FM-7")
+}
+
+/// A native favourite must work from stock MiSTer even before Degauss has
+/// launched the FM-8 once. The MGL itself cannot select the machine's switches.
+pub fn save_library_favorite(
+    menu_root: &Path,
+    system: &SystemConfig,
+    folder: &Path,
+    name: &str,
+    mgl: &str,
+) -> Result<PathBuf> {
+    if crate::systems::undated_core_stem(&system.rbf).eq_ignore_ascii_case("_Computer/FM-7")
+        && mgl.contains("<setname same_dir=\"1\">DegaussFM8</setname>")
+        && !folder.join(format!("{name}.mgl")).exists()
+    {
+        if let Some((path, status)) = fm8_profile_file(menu_root)? {
+            crate::scraper::atomic_write(&path, &status, "FM-8 machine profile")
+                .map_err(|e| DegaussError::unsupported("saving FM-8 machine profile", e.detail))?;
+        }
+    }
+    crate::favorites::add_game(folder, name, mgl)
+}
+
+/// Re-check stale game references at launch; ordinary media require no extra I/O.
+fn validate_svi_disk(system: &SystemConfig, game: &Path) -> Result<()> {
+    if !system.is_svi_disk(game) {
+        return Ok(());
+    }
+    let size = if crate::zip::split_member_path(game).is_some() {
+        crate::zip::validate_member_for_launch(game)?.size
+    } else {
+        std::fs::metadata(game)
+            .map_err(|e| DegaussError::io("SV-328 disk size", game, e))?
+            .len()
+    };
+    if !SystemConfig::svi_disk_size(size) {
+        return Err(DegaussError::unsupported(
+            "SV-328 disk",
+            format!(
+                "{} has {size} bytes; expected a raw 172032 or 346112 byte disk.",
+                game.display()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// The format rule represented by an existing Degauss-compatible favourite.
@@ -759,12 +1218,23 @@ fn favorite_profile_slots(
     path: &Path,
     source: &SystemConfig,
     target: &SystemConfig,
+    owner: &SystemConfig,
 ) -> Result<String> {
     if source.launch == target.launch {
         return Ok(text.to_string());
     }
     let mut reader = quick_xml::Reader::from_str(text);
     let mut patches = Vec::new();
+    let apple_profile = [source, target].iter().any(|system| {
+        let core = crate::systems::undated_core_stem(&system.rbf);
+        core.eq_ignore_ascii_case("_Computer/Apple-IIgs")
+            || core.eq_ignore_ascii_case("_Computer/Apple-Lisa")
+    });
+    let same_iigs = source.rbf == target.rbf
+        && source.setname == target.setname
+        && crate::systems::undated_core_stem(&source.rbf)
+            .eq_ignore_ascii_case("_Computer/Apple-IIgs");
+    let mut drives = Vec::new();
     loop {
         match reader
             .read_event()
@@ -786,24 +1256,91 @@ fn favorite_profile_slots(
                 };
                 let Some(file) = get("path") else { continue };
                 let file = crate::favorites::main_path_value(file, path, "favourite MGL")?;
-                let Some(old) = source.rule_for(Path::new(&file)) else {
+                // Record explicit companions too, even when they have no catalogue rule.
+                if apple_profile {
+                    let old = get("type")
+                        .filter(|a| a.value.eq_ignore_ascii_case("s"))
+                        .and_then(|_| get("index"))
+                        .and_then(|a| a.value.parse::<u8>().ok());
+                    drives.push((old, old, false));
+                }
+                let input = Path::new(&file);
+                let Some(declared) = source.rule_for(input) else {
                     continue;
                 };
-                let new = rule_for(target, Path::new(&file))?;
+                let source_disk = apple_disk_extension(source, input);
+                let detect_source = source_disk.is_some();
+                let target_disk = apple_disk_extension(target, input);
+                let detect_target = target_disk.is_some();
+                // Only probe possible primary slots. A same-core MGL may explicitly
+                // mount a .dsk on SmartPort, outside the catalogue's floppy rules.
+                if same_iigs && (detect_source || detect_target) {
+                    if let Some(&(Some(slot), _, _)) = drives.last() {
+                        let possible_primary = source_disk.is_some_and(|ext| {
+                            source.launch.iter().any(|rule| {
+                                rule.index == slot
+                                    && rule.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext))
+                            })
+                        });
+                        if slot != declared.index && !possible_primary {
+                            continue;
+                        }
+                    }
+                }
+                let resolved;
+                let input = if !input.is_absolute()
+                    && (detect_source
+                        || mac_iici_img_roles(target, input).is_some()
+                        || detect_target)
+                {
+                    resolved = crate::favorites::resolve_mgl_file(
+                        &file,
+                        path,
+                        owner,
+                        &crate::favorites::mgl_game_folders(owner),
+                    )?;
+                    resolved.as_path()
+                } else {
+                    input
+                };
+                let new = if let Some(ext) = target_disk {
+                    let keep_smartport = declared.index == 0
+                        && declared.kind.eq_ignore_ascii_case("s")
+                        && matches!(drives.last(), Some((Some(0), _, _)))
+                        && (ext.eq_ignore_ascii_case("po") || ext.eq_ignore_ascii_case("2mg"));
+                    apple_disk_rule(target, input, ext, keep_smartport)?
+                } else {
+                    rule_for(target, input)?
+                };
                 let kind = get("type").ok_or_else(|| {
                     DegaussError::malformed("favourite MGL", path, "missing file type".to_string())
                 })?;
                 let index = get("index").ok_or_else(|| {
                     DegaussError::malformed("favourite MGL", path, "missing file index".to_string())
                 })?;
-                let old_index = old.index.to_string();
-                if kind.value.as_ref() != old.kind || index.value.as_ref() != old_index {
+                // Older favourites used the first declared slot. Apple disks
+                // can also have a primary slot inferred from the image.
+                let matches_slot = |rule: &LaunchRule| {
+                    let same_kind = if detect_source || detect_target {
+                        kind.value.as_ref().eq_ignore_ascii_case(&rule.kind)
+                    } else {
+                        kind.value.as_ref() == rule.kind
+                    };
+                    same_kind && index.value.as_ref() == rule.index.to_string()
+                };
+                if !(matches_slot(declared)
+                    || (detect_source && matches_slot(rule_for(source, input)?)))
+                {
                     // An explicit secondary drive/cartridge is not the primary
                     // slot declared by this profile, so it cannot be guessed.
                     if source.rbf != target.rbf || source.setname != target.setname {
                         return Err(DegaussError::unsupported("selected launch core", "this explicit MGL uses a media slot that the selected family does not declare; launch it with its original core"));
                     }
                     continue;
+                }
+                if let Some((_, mapped, inferred)) = drives.last_mut() {
+                    *mapped = new.kind.eq_ignore_ascii_case("s").then_some(new.index);
+                    *inferred = detect_source || detect_target;
                 }
                 for (attribute, replacement) in
                     [(kind, new.kind.clone()), (index, new.index.to_string())]
@@ -816,6 +1353,31 @@ fn favorite_profile_slots(
             }
             quick_xml::events::Event::Eof => break,
             _ => {}
+        }
+    }
+    // Apple disk inference must preserve which files replace each other.
+    for &(old, new, apple) in &drives {
+        if !apple || new.is_none() {
+            continue;
+        }
+        if drives
+            .iter()
+            .any(|&(other, slot, _)| slot == new && other != old)
+        {
+            return Err(DegaussError::unsupported(
+                "selected launch core",
+                "two disks would use the same drive; launch this favourite with its original core",
+            ));
+        }
+        if old.is_some()
+            && drives
+                .iter()
+                .any(|&(other, slot, _)| old == other && slot.is_some() && slot != new)
+        {
+            return Err(DegaussError::unsupported(
+                "selected launch core",
+                "one drive would become two; launch this favourite with its original core",
+            ));
         }
     }
     let mut result = text.to_string();
@@ -947,9 +1509,11 @@ pub fn needs_system_core(game: &Path) -> bool {
 pub fn game_core_selectable(system: &SystemConfig, launch: &crate::browse::Launch) -> bool {
     match launch {
         crate::browse::Launch::AmigaVision { .. } => true,
-        crate::browse::Launch::File(game) if needs_system_core(game) => {
-            rule_for(system, game).is_ok_and(|rule| rule.rbf.is_none())
-        }
+        crate::browse::Launch::File(game) if apple_disk_needs_profile(system, game) => true,
+        crate::browse::Launch::File(game) if needs_system_core(game) => rule_for(system, game)
+            .ok()
+            .or_else(|| msx1_extra_rule(system, game))
+            .is_some_and(|rule| rule.rbf.is_none()),
         crate::browse::Launch::File(_) => false,
     }
 }
@@ -1010,6 +1574,24 @@ pub fn plan_with_selections(
     selected_version: Option<&str>,
     selected_family: Option<&str>,
 ) -> Result<LaunchPlan> {
+    if let Some(family) = msx1_extra_family(
+        system,
+        game,
+        menu_root,
+        selected_family,
+        selected_version,
+        ra_first,
+    )? {
+        return plan_with_selections(
+            &family,
+            game,
+            mgl_path,
+            menu_root,
+            ra_first,
+            selected_version,
+            None,
+        );
+    }
     if let Some(launcher) = amiga_vision_cd32_mgl(system, game, menu_root)? {
         return plan_self_describing(system, &launcher, mgl_path, menu_root);
     }
@@ -1033,7 +1615,17 @@ pub fn plan_with_selections(
         let Some(source_family) = crate::core_variants::favorite_family(game, system)? else {
             return plan_self_describing(system, game, mgl_path, menu_root);
         };
-        let referenced = crate::favorites::descriptor_reference(game, "favourite MGL")?
+        let descriptor = crate::favorites::descriptor_reference(game, "favourite MGL")?;
+        if system.is_svi328() {
+            let folders = crate::favorites::mgl_game_folders(system);
+            for raw in &descriptor.files {
+                if system.is_svi_disk(Path::new(raw)) {
+                    let target = crate::favorites::resolve_mgl_file(raw, game, system, &folders)?;
+                    validate_svi_disk(system, &target)?;
+                }
+            }
+        }
+        let referenced = descriptor
             .files
             .last()
             .map(PathBuf::from)
@@ -1053,10 +1645,10 @@ pub fn plan_with_selections(
         let (core, family) = match fixed {
             Some(core) => (core, source_family.clone()),
             None => {
-                // Preserve the descriptor's slots unless the requested
-                // variant belongs to another compatible family.
+                // Preserve the descriptor's slots and FM-8 machine identity
+                // unless another family or incompatible version was requested.
                 let family = if selected_family.is_none()
-                    && source_family.launch != system.launch
+                    && (source_family.launch != system.launch || uses_fm8_profile(&source_family))
                     && match selected_version {
                         None | Some("standard") => true,
                         Some("ra") => {
@@ -1092,13 +1684,17 @@ pub fn plan_with_selections(
             && !crate::favorites::has_home_relative_paths(game)?
             && source_family.launch == family.launch
         {
-            return plan_self_describing(system, game, mgl_path, menu_root);
+            let mut result = plan_self_describing(system, game, mgl_path, menu_root)?;
+            if uses_fm8_profile(&family) {
+                result.boot_file = fm8_profile_file(menu_root)?;
+            }
+            return Ok(result);
         }
         let text = if source_family.launch == family.launch {
             crate::core_variants::convert_favorite(game, &core)?
         } else {
             let text = crate::favorites::read_mgl_text(game, "favourite MGL")?;
-            let text = favorite_profile_slots(&text, game, &source_family, &family)?;
+            let text = favorite_profile_slots(&text, game, &source_family, &family, system)?;
             crate::core_variants::apply(&text, game, &core)?
         };
         let mgl = crate::favorites::relocate_mgl(&text, game, system)?;
@@ -1106,16 +1702,22 @@ pub fn plan_with_selections(
             mgl,
             mgl_path: mgl_path.to_path_buf(),
             command: format!("load_core {}\n", mgl_path.display()),
-            boot_file: None,
+            boot_file: if uses_fm8_profile(&family) {
+                fm8_profile_file(menu_root)?
+            } else {
+                None
+            },
         });
     }
     if !needs_system_core(game) {
         return plan_self_describing(system, game, mgl_path, menu_root);
     }
-    let rule = rule_for(system, game)?;
-    if rule.rbf.is_some() {
-        rule_core(system, rule, menu_root)?;
-        return plan(system, game, mgl_path);
+    if !apple_disk_needs_profile(system, game) {
+        let rule = rule_for(system, game)?;
+        if rule.rbf.is_some() {
+            rule_core(system, rule, menu_root)?;
+            return plan(system, game, mgl_path);
+        }
     }
     let family = crate::launch_cores::resolve_for_version(
         system,
@@ -1127,6 +1729,9 @@ pub fn plan_with_selections(
     let mut result = plan(&family, game, mgl_path)?;
     let core = crate::core_choices::resolve(&family, menu_root, selected_version, ra_first)?;
     result.mgl = crate::core_variants::apply(&result.mgl, mgl_path, &core)?;
+    if uses_fm8_profile(&family) {
+        result.boot_file = fm8_profile_file(menu_root)?;
+    }
     Ok(result)
 }
 
@@ -1149,11 +1754,30 @@ pub fn favorite_mgl_with_selections(
     selected_version: Option<&str>,
     selected_family: Option<&str>,
 ) -> Result<Option<String>> {
-    let Some(text) = favorite_mgl(system, game)? else {
-        return Ok(None);
-    };
-    if rule_for(system, game)?.rbf.is_some() {
-        return Ok(Some(text));
+    if let Some(family) = msx1_extra_family(
+        system,
+        game,
+        menu_root,
+        selected_family,
+        selected_version,
+        ra_first,
+    )? {
+        return favorite_mgl_with_selections(
+            &family,
+            game,
+            menu_root,
+            ra_first,
+            selected_version,
+            None,
+        );
+    }
+    if !apple_disk_needs_profile(system, game) {
+        let Some(text) = favorite_mgl(system, game)? else {
+            return Ok(None);
+        };
+        if rule_for(system, game)?.rbf.is_some() {
+            return Ok(Some(text));
+        }
     }
     let family = crate::launch_cores::resolve_for_version(
         system,
@@ -1166,22 +1790,22 @@ pub fn favorite_mgl_with_selections(
         return Ok(None);
     };
     let core = crate::core_choices::resolve(&family, menu_root, selected_version, ra_first)?;
-    let acorn = Path::new(&family.rbf)
+    let build_sensitive = Path::new(&family.rbf)
         .file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(crate::core_variants::undated_acorn_media_core);
+        .is_some_and(crate::core_variants::undated_media_core);
     // Prefer an undated reference so a durable favourite survives core
-    // updates. For Acorn, only drop the date if native Main would select
-    // the same build used to validate the media.
+    // updates. For build-gated media, only drop the date if native Main
+    // would select the same build used to validate the media.
     let dated_standard = core
         .rbf
         .get(..family.rbf.len())
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&family.rbf))
         && core.rbf.as_bytes().get(family.rbf.len()) == Some(&b'_');
-    let needs_exact_acorn = acorn
+    let needs_exact = build_sensitive
         && dated_standard
         && !crate::core_choices::native_reference_selects(menu_root, &family.rbf, &core.rbf)?;
-    let use_family_reference = (acorn
+    let use_family_reference = (build_sensitive
         || family.minimum_build.is_some()
         || Path::new(&family.rbf).file_name().is_some_and(|name| {
             name.eq_ignore_ascii_case("N64")
@@ -1189,15 +1813,15 @@ pub fn favorite_mgl_with_selections(
                 || name.eq_ignore_ascii_case("TK2000")
         }))
         && dated_standard
-        && !needs_exact_acorn;
+        && !needs_exact;
     let reference = if use_family_reference {
         &family.rbf
     } else {
         &core.rbf
     };
     let mut text = crate::core_variants::apply_with_reference(&text, game, &core, reference)?;
-    if needs_exact_acorn {
-        crate::core_variants::follow_acorn_build(&mut text, game)?;
+    if needs_exact {
+        crate::core_variants::follow_media_build(&mut text, game)?;
     }
     Ok(Some(text))
 }
@@ -1208,6 +1832,7 @@ pub fn favorite_mgl_with_selections(
 /// core and its ROM set, and MiSTer loads one directly. The same is true of
 /// an `.mgl` someone has already written and of a bare `.rbf`.
 pub fn plan(system: &SystemConfig, game: &Path, mgl_path: &Path) -> Result<LaunchPlan> {
+    validate_svi_disk(system, game)?;
     if let Some(extension) = game.extension().and_then(|e| e.to_str()) {
         // A favourite that carries a title rather than a path: start
         // AmigaVision the way choosing the title in its own folder would,
@@ -1247,7 +1872,7 @@ pub fn plan(system: &SystemConfig, game: &Path, mgl_path: &Path) -> Result<Launc
     let mut items = Vec::new();
     // The companion is mounted first, so the disk the game boots from is
     // the last thing handed over.
-    if let Some(companion) = companion_for(rule, game)? {
+    if let Some(companion) = media_companion(system, rule, game)? {
         let path = companion.to_str().ok_or_else(|| {
             DegaussError::unsupported(
                 "companion path",
@@ -1297,8 +1922,13 @@ pub fn execute(plan: &LaunchPlan, fifo: &Path) -> Result<()> {
             std::fs::create_dir_all(parent)
                 .map_err(|e| DegaussError::io("creating boot folder", parent, e))?;
         }
-        std::fs::write(path, contents)
-            .map_err(|e| DegaussError::io("writing boot file", path, e))?;
+        if path.ends_with("config/DegaussFM8_v4.CFG") {
+            crate::scraper::atomic_write(path, contents, "FM-8 machine profile")
+                .map_err(|e| DegaussError::unsupported("saving FM-8 machine profile", e.detail))?;
+        } else {
+            std::fs::write(path, contents)
+                .map_err(|e| DegaussError::io("writing boot file", path, e))?;
+        }
     }
 
     // A self-describing file needs no MGL written for it.
@@ -1335,6 +1965,1356 @@ pub fn publish_active_game(game: Option<&Path>, target: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn december_catalogue_routes_media_and_preserves_explicit_drives() {
+        let root = std::env::temp_dir().join(format!(
+            "degauss-december-media-&-{}",
+            crate::web::random_token().unwrap()
+        ));
+        let handoff = root.join("handoff.mgl");
+        type Route = (&'static str, &'static str, u8);
+        for (id, rbf, date, routes, support, explicit) in [
+            (
+                "NGage",
+                "_Console/NGage",
+                "20261216",
+                &[
+                    ("mmc", "s", 4),
+                    ("img", "s", 4),
+                    ("bin", "s", 4),
+                    ("vhd", "s", 4),
+                ][..],
+                &[
+                    "boot0.rom",
+                    "boot1.rom",
+                    "BOOT0.VHD",
+                    "boot1.vhd",
+                    "C.VHD",
+                    "pmm.vhd",
+                ][..],
+                &[(0, "vhd"), (1, "vhd"), (4, "mmc")][..],
+            ),
+            (
+                "PCAT-286",
+                "_Computer/PCAT-286",
+                "20261117",
+                &[
+                    ("img", "s", 0),
+                    ("ima", "s", 0),
+                    ("vfd", "s", 0),
+                    ("vhd", "s", 2),
+                ],
+                &["boot0.rom", "boot3.rom"],
+                &[(1, "img"), (3, "vhd")],
+            ),
+            (
+                "EXL100",
+                "_Computer/EXL100",
+                "20261202",
+                &[
+                    ("rom", "f", 1),
+                    ("bin", "f", 1),
+                    ("k7", "f", 3),
+                    ("fd", "s", 0),
+                ][..],
+                &["BOOT.ROM", "boot2.vhd"][..],
+                &[(1, "fd")][..],
+            ),
+            (
+                "Osborne",
+                "_Computer/Osborne",
+                "20261204",
+                &[("img", "s", 0), ("dsk", "s", 0)],
+                &["boot0.rom", "boot1.rom"],
+                &[(1, "dsk")],
+            ),
+            (
+                "P2000T",
+                "_Computer/P2000T",
+                "20261203",
+                &[("cas", "s", 0), ("dsk", "s", 1), ("bin", "f", 2)],
+                &[
+                    "boot.rom",
+                    "boot1.rom",
+                    "boot2.rom",
+                    "Unsupported.rom",
+                    "Blank tape.cas",
+                ],
+                &[(2, "dsk")],
+            ),
+            (
+                "PCFX",
+                "_Console/PCFX",
+                "20261124",
+                &[("cue", "s", 0), ("chd", "s", 0), ("iso", "s", 0)],
+                &["boot.rom"],
+                &[],
+            ),
+            (
+                "XL1200",
+                "_Computer/XL1200",
+                "20261201",
+                &[
+                    ("dd", "s", 0),
+                    ("img", "s", 0),
+                    ("vhd", "s", 0),
+                    ("iso", "s", 2),
+                ],
+                &["BOOT0.VHD"],
+                &[(1, "vhd"), (2, "iso"), (0, "dd")],
+            ),
+            (
+                "HP9K385",
+                "_Computer/HP9K385",
+                "20261017",
+                &[
+                    ("img", "s", 0),
+                    ("hdv", "s", 0),
+                    ("raw", "s", 0),
+                    ("iso", "s", 2),
+                    ("cue", "s", 2),
+                    ("chd", "s", 2),
+                ],
+                &["boot0.rom", "boot1.rom", "boot2.rom"],
+                &[(1, "img")],
+            ),
+            (
+                "HP9K715",
+                "_Computer/HP9K715",
+                "20261122",
+                &[
+                    ("hda", "s", 0),
+                    ("img", "s", 0),
+                    ("iso", "s", 3),
+                    ("cue", "s", 3),
+                    ("chd", "s", 3),
+                ],
+                &["boot.rom", "hp715.eep"],
+                &[(2, "hda")],
+            ),
+            (
+                "Pippin",
+                "_Console/BandaiPippin",
+                "20261024",
+                &[
+                    ("iso", "s", 4),
+                    ("toast", "s", 4),
+                    ("cue", "s", 4),
+                    ("chd", "s", 4),
+                    ("bin", "s", 4),
+                ],
+                &["boot.rom", "Pippin flash.sav"],
+                &[(0, "hda"), (2, "sav")],
+            ),
+            (
+                "DECAlphaStation200",
+                "_Computer/DECAlphaStation200",
+                "20261113",
+                &[
+                    ("img", "s", 0),
+                    ("hda", "s", 0),
+                    ("vhd", "s", 0),
+                    ("iso", "s", 2),
+                    ("cue", "s", 2),
+                    ("chd", "s", 2),
+                    ("vfd", "s", 3),
+                ],
+                &["boot0.rom", "boot1.rom", "AS200.nvr"],
+                &[(1, "hda"), (3, "img"), (4, "nvr")],
+            ),
+            (
+                "IBMRS6K7248",
+                "_Computer/IBMRS6K7248_90MHz",
+                "20261109",
+                &[
+                    ("img", "s", 0),
+                    ("hda", "s", 0),
+                    ("vhd", "s", 0),
+                    ("iso", "s", 2),
+                    ("cue", "s", 2),
+                    ("chd", "s", 2),
+                    ("bin", "s", 2),
+                    ("ima", "s", 4),
+                    ("vfd", "s", 4),
+                ],
+                &["boot.rom", "IBMRS6K7248_default.nvr"],
+                &[(1, "hda"), (3, "nvr"), (4, "img")],
+            ),
+            (
+                "MacPPC7300",
+                "_Computer/MacPPC7300_OC",
+                "20261113",
+                &[
+                    ("hda", "s", 0),
+                    ("vhd", "s", 0),
+                    ("iso", "s", 4),
+                    ("toast", "s", 4),
+                    ("cue", "s", 4),
+                    ("chd", "s", 4),
+                    ("bin", "s", 4),
+                    ("dsk", "s", 6),
+                    ("img", "s", 6),
+                    ("ima", "s", 6),
+                ],
+                &["boot0.rom", "PRAM.nvr"],
+                &[(1, "hda"), (2, "nvr")],
+            ),
+            (
+                "Amiga",
+                "_Computer/Minimig",
+                "20261205",
+                &[("adf", "f", 0), ("scp", "f", 0), ("ipf", "f", 0)],
+                &[],
+                &[],
+            ),
+            (
+                "AmigaCD32",
+                "_Computer/Minimig",
+                "20261205",
+                &[("cue", "s", 1), ("chd", "s", 1), ("iso", "s", 1)],
+                &[],
+                &[],
+            ),
+        ]
+            as [(&str, &str, &str, &[Route], &[&str], &[(u8, &str)]); 15]
+        {
+            let games = root.join("games").join(id);
+            let core = root.join(format!("{rbf}_{date}.rbf"));
+            std::fs::create_dir_all(&games).unwrap();
+            std::fs::create_dir_all(core.parent().unwrap()).unwrap();
+            std::fs::write(core, b"core fixture").unwrap();
+            let system = shipped_system(id, vec![games.clone()]);
+            assert_eq!(system.rbf, rbf);
+            for file in support {
+                assert!(!system.accepts(&games.join(file)), "{id}: {file}");
+            }
+            for &(ext, kind, slot) in routes {
+                let game = games.join(format!("Media.{ext}"));
+                std::fs::write(&game, b"media fixture").unwrap();
+                assert!(system.accepts(&game), "{id}: {ext}");
+                let selection =
+                    plan_with_selections(&system, &game, &handoff, &root, false, None, None)
+                        .unwrap();
+                let favorite =
+                    favorite_mgl_with_selections(&system, &game, &root, false, None, None)
+                        .unwrap()
+                        .unwrap();
+                let slot = slot.to_string();
+                let absolute = game.to_str().unwrap();
+                let handoff_path = format!("../../../../..{absolute}");
+                for (xml, expected_path) in
+                    [(selection.mgl, handoff_path.as_str()), (favorite, absolute)]
+                {
+                    let doc = roxmltree::Document::parse(&xml).unwrap();
+                    if id == "PCAT-286" {
+                        // PC/AT stages IDE media until reset. Its floppies mount immediately.
+                        let reset = doc
+                            .root_element()
+                            .children()
+                            .find(|n| n.has_tag_name("reset"));
+                        if ext == "vhd" {
+                            assert_eq!(
+                                reset.and_then(|n| n.attribute("delay")),
+                                Some("1"),
+                                "{xml}"
+                            );
+                        } else {
+                            assert!(reset.is_none(), "{xml}");
+                        }
+                    }
+                    assert!(
+                        doc.root_element().children().any(|node| {
+                            node.has_tag_name("file")
+                                && node.attribute("type") == Some(kind)
+                                && node.attribute("index") == Some(slot.as_str())
+                                && node.attribute("path") == Some(expected_path)
+                        }),
+                        "{id}: {xml}"
+                    );
+                }
+            }
+            if !explicit.is_empty() {
+                let path = games.join("Explicit drives.mgl");
+                let mut text = format!("<mistergamedescription><rbf>{rbf}</rbf>");
+                for &(index, ext) in explicit {
+                    let media = games.join(format!("Media.{ext}"));
+                    text.push_str(&format!(
+                        r#"<file delay="1" type="s" index="{index}" path="{}"/>"#,
+                        escape_attr(media.to_str().unwrap())
+                    ));
+                }
+                text.push_str("</mistergamedescription>");
+                std::fs::write(&path, &text).unwrap();
+                assert!(system.accepts(&path));
+                let selection =
+                    plan_with_selections(&system, &path, &handoff, &root, false, None, None)
+                        .unwrap();
+                assert!(selection.mgl.is_empty(), "{id}: {}", selection.mgl);
+                assert_eq!(selection.command, format!("load_core {}\n", path.display()));
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn pippin_uses_the_original_computer_core_until_the_console_core_is_installed() {
+        let root = std::env::temp_dir().join(format!(
+            "degauss-pippin-{}",
+            crate::web::random_token().unwrap()
+        ));
+        let games = root.join("games/Pippin");
+        std::fs::create_dir_all(&games).unwrap();
+        let disc = games.join("Disc.chd");
+        std::fs::write(&disc, b"disc fixture").unwrap();
+        let system = shipped_system("Pippin", vec![games]);
+        for folder in ["_Computer", "_Console"] {
+            std::fs::create_dir(root.join(folder)).unwrap();
+            let rbf = format!("{folder}/BandaiPippin");
+            std::fs::write(root.join(format!("{rbf}_20261024.rbf")), b"core fixture").unwrap();
+            let selection = plan_with_selections(
+                &system,
+                &disc,
+                &root.join("handoff.mgl"),
+                &root,
+                false,
+                None,
+                None,
+            )
+            .unwrap();
+            assert!(
+                selection.mgl.contains(&format!("<rbf>{rbf}</rbf>")),
+                "{}",
+                selection.mgl
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn december_odyssey2_preserves_legacy_xrom_and_updates_saved_launches() {
+        let root = std::env::temp_dir().join(format!(
+            "degauss-december-odyssey2-{}",
+            crate::web::random_token().unwrap()
+        ));
+        let games = root.join("games/ODYSSEY2");
+        let console = root.join("_Console");
+        std::fs::create_dir_all(&games).unwrap();
+        std::fs::create_dir_all(&console).unwrap();
+        let legacy = console.join("Odyssey2_20250717.rbf");
+        let current = console.join("Odyssey2_20261202.rbf");
+        std::fs::write(&legacy, b"legacy core fixture").unwrap();
+        let system = shipped_system("Odyssey2", vec![games.clone()]);
+        let output = root.join("handoff.mgl");
+        let xrom = games.join("Cartridge.rom");
+        let bin = games.join("Standard.bin");
+        let basic = games.join("Program.bas");
+        let wave = games.join("Tape.wav");
+        let favorite = root.join("Saved.mgl");
+        let pinned = games.join("Legacy cart.mgl");
+        let manual = games.join("Manual F1 cart.mgl");
+        let nightly_favorite = games.join("Nightly XROM.mgl");
+        let plan =
+            |game: &Path| plan_with_selections(&system, game, &output, &root, false, None, None);
+        for game in [&xrom, &bin, &basic, &wave] {
+            std::fs::write(game, b"media fixture").unwrap();
+            assert!(system.accepts(game));
+        }
+        assert!(!system.accepts(&games.join("BOOT.ROM")));
+        assert!(plan(&xrom).unwrap().mgl.contains("type=\"f\" index=\"2\""));
+        assert!(plan(&bin).unwrap().mgl.contains("type=\"f\" index=\"1\""));
+        let manual_xml = format!(
+            "<mistergamedescription><rbf>_Console/Odyssey2</rbf><file type=\"f\" index=\"1\" path=\"{}\"/></mistergamedescription>",
+            xrom.display()
+        );
+        std::fs::write(&manual, &manual_xml).unwrap();
+        let manual_launch = plan(&manual).unwrap();
+        assert!(manual_launch.mgl.contains("_Console/Odyssey2_20250717"));
+        assert!(manual_launch.mgl.contains("type=\"f\" index=\"1\""));
+        assert_eq!(std::fs::read_to_string(&manual).unwrap(), manual_xml);
+        assert!(
+            favorite_mgl_with_selections(&system, &manual, &root, false, None, None)
+                .unwrap()
+                .is_none(),
+            "favouriting a hand-written MGL keeps a reference to the original"
+        );
+        for tape in [&basic, &wave] {
+            assert!(plan(tape).unwrap_err().to_string().contains("20261202"));
+        }
+        let saved = favorite_mgl_with_selections(&system, &xrom, &root, false, None, None)
+            .unwrap()
+            .unwrap();
+        assert!(saved.contains("type=\"f\" index=\"2\""));
+        let pinned_xml = saved.replace("_Console/Odyssey2", "_Console/Odyssey2_20250717");
+        std::fs::write(&favorite, &saved).unwrap();
+        std::fs::write(&pinned, &pinned_xml).unwrap();
+
+        std::fs::write(&current, b"current core fixture").unwrap();
+        for game in [&xrom, &bin, &favorite, &manual] {
+            let plan = plan(game).unwrap();
+            assert!(plan.mgl.contains("_Console/Odyssey2_20261202"));
+            assert!(plan.mgl.contains("type=\"f\" index=\"1\""), "{}", plan.mgl);
+        }
+        // The native menu consumes this MGL without Degauss adapting it.
+        // Both supported builds must save the same undated XROM entry.
+        assert_eq!(
+            favorite_mgl_with_selections(&system, &xrom, &root, false, None, None)
+                .unwrap()
+                .unwrap(),
+            saved
+        );
+        for tape in [&basic, &wave] {
+            assert!(plan(tape).unwrap().mgl.contains("type=\"s\" index=\"0\""));
+            assert!(
+                favorite_mgl_with_selections(&system, tape, &root, false, None, None)
+                    .unwrap()
+                    .unwrap()
+                    .contains("type=\"s\" index=\"0\"")
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&favorite).unwrap(), saved);
+        let explicit = plan(&pinned).unwrap();
+        assert!(explicit.mgl.is_empty());
+        assert_eq!(
+            explicit.command,
+            format!("load_core {}\n", pinned.display())
+        );
+        assert_eq!(std::fs::read_to_string(pinned).unwrap(), pinned_xml);
+        let nightly = "_Unstable/Odyssey2_unstable_20261205_a1b2.rbf";
+        std::fs::create_dir(root.join("_Unstable")).unwrap();
+        std::fs::write(root.join(nightly), b"unified nightly core fixture").unwrap();
+        let saved_nightly =
+            favorite_mgl_with_selections(&system, &xrom, &root, false, Some(nightly), None)
+                .unwrap()
+                .unwrap();
+        assert!(saved_nightly.contains(nightly.trim_end_matches(".rbf")));
+        assert!(saved_nightly.contains("type=\"f\" index=\"1\""));
+        std::fs::write(&nightly_favorite, &saved_nightly).unwrap();
+        std::fs::remove_file(current).unwrap();
+        assert!(plan(&favorite)
+            .unwrap()
+            .mgl
+            .contains("type=\"f\" index=\"2\""));
+        let standard = plan_with_selections(
+            &system,
+            &nightly_favorite,
+            &output,
+            &root,
+            false,
+            Some("standard"),
+            None,
+        )
+        .unwrap();
+        assert!(standard.mgl.contains("_Console/Odyssey2_20250717"));
+        assert!(standard.mgl.contains("type=\"f\" index=\"2\""));
+        assert_eq!(
+            std::fs::read_to_string(nightly_favorite).unwrap(),
+            saved_nightly
+        );
+        assert!(plan(&manual)
+            .unwrap()
+            .mgl
+            .contains("type=\"f\" index=\"1\""));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn sc3000_mounts_real_media_types_without_listing_firmware_or_changing_sg1000() {
+        let dir = std::env::temp_dir().join(format!(
+            "degauss-sc3000-{}",
+            crate::web::random_token().unwrap()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let system = shipped_system("SC3000", vec![dir.to_owned()]);
+        for support in [
+            "BOOT0.ROM",
+            "boot1.rom",
+            "blank_tape_15min.bit",
+            "printer.prn",
+            "printer.txt",
+        ] {
+            assert!(!system.accepts(&dir.join(support)), "{support}");
+        }
+        let mgl = dir.join("launch.mgl");
+        for (extension, kind, slot) in [
+            ("sg", "f", 1),
+            ("sc", "f", 1),
+            ("bin", "f", 1),
+            ("rom", "f", 1),
+            ("sms", "f", 1),
+            ("sf7", "s", 0),
+        ] {
+            let path = dir.join(format!("Program.{extension}"));
+            assert!(system.accepts(&path));
+            let launch = plan(&system, &path, &mgl).unwrap();
+            assert!(
+                launch
+                    .mgl
+                    .contains(&format!("type=\"{kind}\" index=\"{slot}\"")),
+                "{}",
+                launch.mgl
+            );
+        }
+        let tape = dir.join("Program.wav");
+        assert!(plan(&system, &tape, &mgl)
+            .unwrap_err()
+            .to_string()
+            .contains("BASIC.rom"));
+        assert!(favorite_mgl(&system, &tape).is_err());
+        std::fs::write(dir.join("BASIC.rom"), b"cartridge").unwrap();
+        for extension in ["bit", "wav"] {
+            let tape = dir.join(format!("Program.{extension}"));
+            for xml in [
+                plan(&system, &tape, &mgl).unwrap().mgl,
+                favorite_mgl(&system, &tape).unwrap().unwrap(),
+            ] {
+                assert!(
+                    xml.find("BASIC.rom").unwrap()
+                        < xml.find(&format!("Program.{extension}")).unwrap()
+                );
+                assert!(
+                    xml.contains("type=\"f\" index=\"1\"")
+                        && xml.contains("type=\"f\" index=\"2\""),
+                    "{xml}"
+                );
+            }
+        }
+        let sg = shipped_system("SG1000", vec![dir.to_owned()]);
+        assert!(plan(&sg, &dir.join("Game.sg"), &mgl)
+            .unwrap()
+            .mgl
+            .contains("index=\"0\""));
+        let explicit = dir.join("Tape.mgl");
+        assert!(plan(&system, &explicit, &mgl).unwrap().mgl.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn new_computer_launches_preserve_private_fm8_status_and_correct_media_slots() {
+        let root =
+            std::env::temp_dir().join(format!("degauss-computer-130-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("_Computer")).unwrap();
+        std::fs::create_dir_all(root.join("config")).unwrap();
+        for name in [
+            "Laser500_20261123",
+            "MacIIci_20261125",
+            "FM-7_20261123",
+            "PC8001_20261118",
+            "VG5000_20261121",
+            "Pasopia7_20261120",
+            "MSX_20260603",
+            "MSX_20261118",
+            "SunSparcStation20_55mhz_20261114",
+            "SunSparcStation20_60mhz_20261119",
+        ] {
+            std::fs::write(root.join(format!("_Computer/{name}.rbf")), b"core").unwrap();
+        }
+        let cfg = [0xa4u8; 16];
+        std::fs::write(root.join("config/FM-7_v4.CFG"), cfg).unwrap();
+        let mgl = root.join("launch.mgl");
+        for (id, formats) in [
+            (
+                "LASER500",
+                &[
+                    ("bin", "f", 1),
+                    ("prg", "f", 1),
+                    ("nic", "s", 0),
+                    ("dsk", "s", 0),
+                    ("cas", "s", 2),
+                    ("wav", "s", 2),
+                ][..],
+            ),
+            (
+                "MACIICI",
+                &[
+                    ("dsk", "s", 0),
+                    ("vhd", "s", 2),
+                    ("toast", "s", 4),
+                    ("iso", "s", 4),
+                ][..],
+            ),
+            ("VG5000", &[("k7", "f", 1), ("wav", "f", 1)][..]),
+            (
+                "Pasopia7",
+                &[
+                    ("d88", "s", 0),
+                    ("bin", "s", 3),
+                    ("cas", "s", 2),
+                    ("wav", "s", 2),
+                ][..],
+            ),
+            ("PC8001", &[("cas", "f", 1)][..]),
+            (
+                "MSX",
+                &[
+                    ("vhd", "s", 0),
+                    ("rom", "f", 3),
+                    ("cas", "f", 5),
+                    ("dsk", "s", 1),
+                ][..],
+            ),
+            (
+                "MSX1",
+                &[
+                    ("vhd", "s", 0),
+                    ("rom", "f", 3),
+                    ("cas", "f", 5),
+                    ("dsk", "s", 1),
+                ][..],
+            ),
+            ("SunSparcStation", &[("iso", "s", 2), ("vhd", "s", 0)][..]),
+        ] {
+            let games = root.join("games").join(id);
+            std::fs::create_dir_all(&games).unwrap();
+            let system = shipped_system(id, vec![games.clone()]);
+            assert!(
+                !system.accepts(&games.join("boot.rom"))
+                    || id == "MSX"
+                    || id == "MSX1"
+                    || id == "PC8001"
+            );
+            for &(ext, kind, index) in formats {
+                let path = games.join(format!("Disk.{ext}"));
+                std::fs::write(&path, b"media").unwrap();
+                assert!(system.accepts(&path), "{id} .{ext}");
+                if id == "MSX1" && matches!(ext, "cas" | "vhd") {
+                    let mut prefs = crate::settings::Settings::default();
+                    prefs.launch_cores.insert("MSX1".into(), "primary".into());
+                    let launch = crate::browse::Launch::File(path.clone());
+                    let family =
+                        crate::game_launch_cores::effective_for_media(&prefs, id, &launch, &system);
+                    assert_eq!(family, Some("unified-msx"));
+                    let primary_nightly = "_Unstable/MSX1_unstable_20260603_abcd.rbf";
+                    let mut pinned = prefs.clone();
+                    pinned
+                        .core_choices
+                        .insert(id.into(), primary_nightly.into());
+                    let inherited =
+                        crate::game_launch_cores::effective_version(&pinned, id, &launch, &system);
+                    let plan =
+                        plan_with_selections(&system, &path, &mgl, &root, false, inherited, family)
+                            .unwrap();
+                    assert!(plan.mgl.contains("MSX_20261118"));
+                    assert_eq!(
+                        crate::game_launch_cores::effective_version(
+                            &pinned,
+                            id,
+                            &crate::browse::Launch::File(games.join("Game.rom")),
+                            &system
+                        ),
+                        Some(primary_nightly)
+                    );
+                    let unified_nightly = "_Unstable/MSX_unstable_20261119_abcd.rbf";
+                    pinned
+                        .core_choices
+                        .insert(id.into(), unified_nightly.into());
+                    assert_eq!(
+                        crate::game_launch_cores::effective_version(&pinned, id, &launch, &system),
+                        Some(unified_nightly)
+                    );
+                    crate::game_launch_cores::set_version(
+                        &mut pinned,
+                        id,
+                        &crate::game_launch_cores::key(&launch),
+                        Some(primary_nightly),
+                    );
+                    assert_eq!(
+                        crate::game_launch_cores::effective_version(&pinned, id, &launch, &system),
+                        Some(primary_nightly)
+                    );
+                    assert!(
+                        plan_with_selections(&system, &path, &mgl, &root, false, None, family)
+                            .is_ok()
+                    );
+                    assert_eq!(
+                        crate::game_launch_cores::effective_for_media(
+                            &prefs,
+                            id,
+                            &crate::browse::Launch::File(games.join("Game.rom")),
+                            &system
+                        ),
+                        Some("primary")
+                    );
+                    assert!(game_core_selectable(
+                        &system,
+                        &crate::browse::Launch::File(path.clone())
+                    ));
+                    assert!(plan_with_selections(
+                        &system,
+                        &path,
+                        &mgl,
+                        &root,
+                        false,
+                        None,
+                        Some("primary")
+                    )
+                    .is_err());
+                    assert!(plan_with_selections(
+                        &system,
+                        &path,
+                        &mgl,
+                        &root,
+                        false,
+                        None,
+                        Some("unified-msx")
+                    )
+                    .is_ok());
+                    let mut fixed = system.clone();
+                    let profile = fixed
+                        .compatible_cores
+                        .iter_mut()
+                        .find(|p| p.id == "unified-msx")
+                        .unwrap();
+                    profile
+                        .launch
+                        .iter_mut()
+                        .find(|r| r.extensions.iter().any(|e| e == ext))
+                        .unwrap()
+                        .rbf = Some("_Computer/Fixed".into());
+                    assert!(!game_core_selectable(
+                        &fixed,
+                        &crate::browse::Launch::File(path.clone())
+                    ));
+                }
+                let plan =
+                    plan_with_selections(&system, &path, &mgl, &root, false, None, None).unwrap();
+                let doc = roxmltree::Document::parse(&plan.mgl).unwrap();
+                let slot = doc.descendants().find(|n| n.has_tag_name("file")).unwrap();
+                assert_eq!(
+                    (slot.attribute("type"), slot.attribute("index")),
+                    (Some(kind), Some(index.to_string().as_str())),
+                    "{id} .{ext}"
+                );
+            }
+        }
+        let oldmsx = shipped_system("MSX", vec![root.join("games/MSX")]);
+        let legacy = root.join("legacy-card");
+        std::fs::create_dir_all(legacy.join("_Computer")).unwrap();
+        std::fs::write(legacy.join("_Computer/MSX_20260603.rbf"), b"core").unwrap();
+        let old = plan_with_selections(
+            &oldmsx,
+            &root.join("games/MSX/Disk.vhd"),
+            &mgl,
+            &legacy,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(old.mgl.contains("index=\"1\"") && old.mgl.contains("MSX_20260603"));
+        assert!(plan_with_selections(
+            &oldmsx,
+            &root.join("games/MSX/Disk.cas"),
+            &mgl,
+            &legacy,
+            false,
+            None,
+            None
+        )
+        .is_err());
+        let fm = shipped_system("FM-7", vec![root.join("games/FM-7")]);
+        std::fs::create_dir_all(root.join("games/FM-7")).unwrap();
+        let tape = root.join("games/FM-7/Cassette.t77");
+        std::fs::write(&tape, b"cassette").unwrap();
+        let fm8 = plan_with_selections(&fm, &tape, &mgl, &root, false, None, Some("fm8")).unwrap();
+        assert!(fm8.mgl.contains("DegaussFM8") && fm8.mgl.contains("same_dir=\"1\""));
+        let (dest, status) = fm8.boot_file.unwrap();
+        assert_eq!(dest, root.join("config/DegaussFM8_v4.CFG"));
+        let mut expected = cfg;
+        expected[2] &= 0x7f;
+        expected[3] |= 1;
+        assert_eq!(status, expected);
+        assert_eq!(std::fs::read(root.join("config/FM-7_v4.CFG")).unwrap(), cfg);
+        let saved = favorite_mgl_with_selections(&fm, &tape, &root, false, None, Some("fm8"))
+            .unwrap()
+            .unwrap();
+        assert!(
+            !dest.exists(),
+            "planning alone must not write a machine profile"
+        );
+        let favorite =
+            save_library_favorite(&root, &fm, &root.join("_@Favorites"), "FM8 tape", &saved)
+                .unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), expected);
+        assert_eq!(std::fs::read_to_string(&favorite).unwrap(), saved);
+        assert_eq!(std::fs::read(root.join("config/FM-7_v4.CFG")).unwrap(), cfg);
+        // A user's equal slot tables do not make the FM-7 and FM-8 the
+        // same machine. A copied favourite must recreate its own profile.
+        let mut equal_slots = fm.clone();
+        equal_slots
+            .compatible_cores
+            .iter_mut()
+            .find(|p| p.id == "fm8")
+            .unwrap()
+            .launch
+            .clone_from(&fm.launch);
+        std::fs::remove_file(&dest).unwrap();
+        let retained =
+            plan_with_selections(&equal_slots, &favorite, &mgl, &root, false, None, None).unwrap();
+        assert_eq!(
+            retained
+                .boot_file
+                .as_ref()
+                .map(|(path, bytes)| (path, bytes.as_slice())),
+            Some((&dest, expected.as_slice()))
+        );
+        let active = if retained.mgl.is_empty() {
+            &saved
+        } else {
+            &retained.mgl
+        };
+        assert!(active.contains(">DegaussFM8</setname>"));
+        let explicit_primary = plan_with_selections(
+            &equal_slots,
+            &favorite,
+            &mgl,
+            &root,
+            false,
+            None,
+            Some("primary"),
+        )
+        .unwrap();
+        assert!(
+            explicit_primary.boot_file.is_none() && !explicit_primary.mgl.contains("DegaussFM8")
+        );
+        std::fs::write(&dest, expected).unwrap();
+        assert!(
+            plan_with_selections(&fm, &tape, &mgl, &root, false, None, Some("fm8"))
+                .unwrap()
+                .boot_file
+                .is_none()
+        );
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&dest).unwrap();
+            std::os::unix::fs::symlink(root.join("config/FM-7_v4.CFG"), &dest).unwrap();
+            assert!(fm8_profile_file(&root).is_err());
+            assert_eq!(std::fs::read(root.join("config/FM-7_v4.CFG")).unwrap(), cfg);
+        }
+        assert!(
+            plan_with_selections(&fm, &tape, &mgl, &root, false, None, None)
+                .unwrap()
+                .boot_file
+                .is_none()
+        );
+        let mut pas = shipped_system("Pasopia7", vec![root.join("games/Pasopia7")]);
+        let malformed = root.join("bad-base-profile");
+        let base_profile = malformed.join("config/FM-7_v4.CFG");
+        std::fs::create_dir_all(&base_profile).unwrap();
+        assert!(fm8_profile_file(&malformed).is_err());
+        std::fs::remove_dir(&base_profile).unwrap();
+        std::fs::write(&base_profile, [0; 17]).unwrap();
+        assert!(fm8_profile_file(&malformed).is_err());
+        assert!(!pas.accepts(Path::new("RAMPAC_blank.bin")));
+        pas.rbf = "_Unofficial/Pasopia7_20260401".into();
+        assert!(!pas.accepts(Path::new("RAMPAC_blank.bin")) && pas.accepts(Path::new("Game.bin")));
+        let laser = shipped_system("LASER500", vec![root.join("games/LASER500")]);
+        assert!(laser.accepts(Path::new("RAMPAC_blank.bin")));
+        // An index written before the rule changed could legitimately contain both.
+        let old_folder = root.join("old-pasopia-index");
+        std::fs::create_dir_all(&old_folder).unwrap();
+        for name in ["RAMPAC_blank.bin", "Playable.bin"] {
+            std::fs::write(old_folder.join(name), [0u8]).unwrap();
+        }
+        let previous = shipped_system("LASER500", vec![old_folder]);
+        let library = crate::browse::Library::open(&previous).unwrap();
+        let cached = crate::cache::build_system(&library);
+        let listed = |c: &crate::cache::SystemCache| {
+            c.get(&library.start())
+                .unwrap()
+                .rows
+                .iter()
+                .filter_map(|r| {
+                    if let crate::browse::Kind::Play(crate::browse::Launch::File(p)) = &r.kind {
+                        p.file_name()?.to_str().map(str::to_owned)
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            listed(&cached.clone().without_support_files(&previous)).len(),
+            2
+        );
+        let shown = cached.without_support_files(&pas);
+        assert_eq!(listed(&shown), ["Playable.bin"]);
+        assert_eq!(shown.summary(&library.start()).games, 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn apple_disk_detection_preserves_custom_declarations() {
+        for (id, file) in [("AppleIIGS", "override.po"), ("AppleLisa", "override.img")] {
+            let path = Path::new(file);
+            let system = shipped_system(id, Vec::new());
+            let mut priority = system.clone();
+            let mut custom = system.launch[0].clone();
+            custom.index = 4;
+            priority.launch.insert(0, custom);
+            // Files can be offline: custom rules do not require a header read.
+            assert_eq!(rule_for(&priority, path).unwrap().index, 4);
+            let mut other_core = system.clone();
+            other_core.launch[1].rbf = Some("_Computer/Custom".into());
+            assert_eq!(rule_for(&other_core, path).unwrap().index, 0);
+            let mut other_type = system.clone();
+            other_type.launch[1].kind = "f".into();
+            assert_eq!(rule_for(&other_type, path).unwrap().index, 0);
+            let mut reordered = system;
+            reordered.launch.swap(0, 1);
+            assert_eq!(
+                rule_for(&reordered, path).unwrap().index,
+                reordered.launch[0].index
+            );
+        }
+    }
+
+    #[test]
+    fn apple_favourite_conversion_preserves_disk_replacements() {
+        let dir = std::env::temp_dir().join(crate::web::random_token().unwrap());
+        std::fs::create_dir(&dir).unwrap();
+        let saved = dir.join("Saved.mgl");
+        for (id, ext, bytes, drive, other) in [
+            ("AppleIIGS", "dsk", 143360, 3, 2),
+            ("AppleLisa", "img", 9728 * 532, 0, 1),
+        ] {
+            let target = shipped_system(id, vec![dir.clone()]);
+            let mut single = target.clone();
+            single.launch.retain(|rule| rule.index != other);
+            let disk = |name: &str, size| {
+                let path = dir.join(format!("{name}.{ext}"));
+                std::fs::File::create(&path).unwrap().set_len(size).unwrap();
+                format!(
+                    r#"<file type="s" index="{drive}" path="{}"/>"#,
+                    path.display()
+                )
+            };
+            let first = disk("first", bytes);
+            let second = disk("second", 819200);
+            let next = disk("next", 819200);
+            let profile =
+                |a: &str, b: &str| format!("<mistergamedescription>{a}{b}</mistergamedescription>");
+            for xml in [profile(&first, &second), profile(&second, &first)] {
+                assert!(favorite_profile_slots(&xml, &saved, &single, &target, &target).is_err());
+                assert_eq!(
+                    favorite_profile_slots(&xml, &saved, &single, &single, &target).unwrap(),
+                    xml
+                );
+            }
+            let same = profile(&second, &next);
+            assert_eq!(
+                favorite_profile_slots(&same, &saved, &single, &target, &target).unwrap(),
+                same.replace(&format!("index=\"{drive}\""), &format!("index=\"{other}\""))
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn iigs_favourite_keeps_explicit_smartport_disks() {
+        let dir = std::env::temp_dir().join(crate::web::random_token().unwrap());
+        std::fs::create_dir(&dir).unwrap();
+        let saved = dir.join("Saved.mgl");
+        let disk = dir.join("Volume.dsk");
+        std::fs::File::create(&disk)
+            .unwrap()
+            .set_len(5 * 1024 * 1024)
+            .unwrap();
+        let shipped = shipped_system("AppleIIGS", vec![dir.clone()]);
+        let mut previous = shipped.clone();
+        previous.launch.retain(|rule| rule.index != 2);
+        for slot in [0, 1, 7, 8] {
+            let xml = format!(
+                r#"<mistergamedescription><file type="s" index="{slot}" path="{}"/></mistergamedescription>"#,
+                disk.display()
+            );
+            for (from, to) in [(&previous, &shipped), (&shipped, &previous)] {
+                assert_eq!(
+                    favorite_profile_slots(&xml, &saved, from, to, &shipped).unwrap(),
+                    xml
+                );
+            }
+        }
+        // A normal .dsk launch still requires a recognised floppy layout.
+        assert!(rule_for(&shipped, &disk).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn relative_apple_favourite_resolves_the_owners_disk_before_selecting_a_slot() {
+        let dir = std::env::temp_dir().join(format!(
+            "degauss-relative-apple-{}",
+            crate::web::random_token().unwrap()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        for (id, file, slot) in [("AppleIIGS", "Drive.po", 2), ("AppleLisa", "Drive.img", 1)] {
+            let target = shipped_system(id, vec![dir.clone()]);
+            let mut source = target.clone();
+            source.launch.retain(|rule| rule.index == 0);
+            let disk = dir.join(file);
+            std::fs::File::create(&disk)
+                .unwrap()
+                .set_len(819200)
+                .unwrap();
+            let favourite = dir.join("Favourites/Launch.mgl");
+            let xml = format!(
+                r#"<mistergamedescription><file type="s" index="0" path="{file}"/></mistergamedescription>"#
+            );
+            let from_single =
+                favorite_profile_slots(&xml, &favourite, &source, &target, &target).unwrap();
+            let mut upper_source = source.clone();
+            for rule in &mut upper_source.launch {
+                rule.kind.make_ascii_uppercase();
+            }
+            let converted_upper =
+                favorite_profile_slots(&xml, &favourite, &upper_source, &target, &target).unwrap();
+            let converted = xml.replace("index=\"0\"", &format!("index=\"{slot}\""));
+            assert_eq!(converted_upper, from_single);
+            if id == "AppleIIGS" {
+                // 1.3.4 saved the explicit SmartPort slot on these images.
+                assert_eq!(from_single, xml);
+                let mut custom = source.clone();
+                custom.rbf = "_Computer/Custom".into();
+                assert_eq!(
+                    favorite_profile_slots(&xml, &favourite, &custom, &target, &target).unwrap(),
+                    xml
+                );
+            } else {
+                assert_eq!(from_single, converted);
+            }
+            // A favourite saved with an inferred slot must convert back to
+            // the original single-drive profile, in both path forms.
+            let relative =
+                favorite_profile_slots(&converted, &favourite, &target, &source, &target);
+            let absolute = favorite_mgl(&target, &disk).unwrap().unwrap();
+            let restored = favorite_profile_slots(&absolute, &favourite, &target, &source, &target);
+            // A 1.3.4 favourite still names the declared first slot, even
+            // when a current frontend would choose a different drive.
+            let mut alternate = source.clone();
+            alternate.rbf = "_Computer/Custom".into();
+            let legacy = favorite_profile_slots(&xml, &favourite, &target, &alternate, &target);
+            // A single-drive alternate cannot keep a floppy and a hard disk
+            // mounted together. Refuse either ordering, not just the second.
+            let block = if id == "AppleIIGS" {
+                "Disk.hdv"
+            } else {
+                "Disk.vhd"
+            };
+            let primary = format!(r#"<file type="s" index="0" path="{block}"/>"#);
+            let repeated = xml.replace("<file ", &format!("{primary}<file "));
+            assert_eq!(
+                favorite_profile_slots(&repeated, &favourite, &target, &alternate, &target)
+                    .unwrap(),
+                repeated
+            );
+            for two in [
+                converted.replace("<file ", &format!("{primary}<file ")),
+                converted.replace("</mister", &format!("{primary}</mister")),
+            ] {
+                assert!(
+                    favorite_profile_slots(&two, &favourite, &target, &alternate, &target).is_err()
+                );
+                assert_eq!(
+                    favorite_profile_slots(&two, &favourite, &target, &target, &target).unwrap(),
+                    two
+                );
+            }
+            // Saved MGLs use lowercase even when the profile declares S.
+            let mut upper = target.clone();
+            for rule in &mut upper.launch {
+                rule.kind.make_ascii_uppercase();
+            }
+            for saved in [&converted, &xml] {
+                assert_eq!(
+                    favorite_profile_slots(saved, &favourite, &upper, &alternate, &target).unwrap(),
+                    xml
+                );
+            }
+            if id == "AppleIIGS" {
+                let secondary = xml.replace("index=\"0\"", "index=\"5\"");
+                assert!(favorite_profile_slots(
+                    &secondary, &favourite, &target, &alternate, &target
+                )
+                .is_err());
+            }
+            std::fs::remove_file(disk).unwrap();
+            assert_eq!(legacy.unwrap(), xml);
+            assert_eq!(relative.unwrap(), xml);
+            assert_eq!(
+                restored.unwrap(),
+                absolute.replace(&format!("index=\"{slot}\""), "index=\"0\"")
+            );
+        }
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn apple_disk_inference_respects_the_selected_compatible_profile() {
+        let root = std::env::temp_dir().join(format!(
+            "degauss-apple-profile-{}",
+            crate::web::random_token().unwrap()
+        ));
+        std::fs::create_dir_all(root.join("_Computer")).unwrap();
+        std::fs::write(root.join("_Computer/Apple-IIgs.rbf"), b"primary").unwrap();
+        std::fs::write(root.join("_Computer/Alternate.rbf"), b"alternate").unwrap();
+        let disk = root.join("Volume.dsk");
+        std::fs::File::create(&disk)
+            .unwrap()
+            .set_len(5242880)
+            .unwrap();
+        let mut sys = shipped_system("AppleIIGS", vec![root.clone()]);
+        let mut volume = sys.launch[0].clone();
+        volume.extensions = vec!["dsk".into()];
+        sys.compatible_cores.push(crate::config::CoreProfile {
+            id: "alternate".into(),
+            label: "Alternate".into(),
+            rbf: "_Computer/Alternate".into(),
+            setname: None,
+            same_dir: false,
+            launch: vec![volume],
+            minimum_build: None,
+        });
+        let target = crate::browse::Launch::File(disk.clone());
+        let path = root.join("send.mgl");
+        // The primary accepts DSK floppies only. Its layout probe cannot
+        // veto an explicit block-device rule in a different profile.
+        assert!(plan(&sys, &disk, &path).is_err());
+        assert!(game_core_selectable(&sys, &target));
+        let selected = Some("alternate");
+        let plan = plan_with_selections(&sys, &disk, &path, &root, false, None, selected).unwrap();
+        let favorite = favorite_mgl_with_selections(&sys, &disk, &root, false, None, selected)
+            .unwrap()
+            .unwrap();
+        for xml in [plan.mgl, favorite] {
+            assert!(xml.contains("<rbf>_Computer/Alternate</rbf>"));
+            assert!(xml.contains("type=\"s\" index=\"0\""));
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn iigs_first_matching_rules_keep_legacy_drive_choices() {
+        let system = shipped_system("AppleIIGS", Vec::new());
+        // The 1.3.4 frontend reads the first rule for each extension.
+        for (ext, slot) in [
+            ("hdv", 0),
+            ("po", 0),
+            ("2mg", 0),
+            ("woz", 2),
+            ("dsk", 3),
+            ("do", 3),
+            ("nib", 3),
+        ] {
+            let name = format!("Drive.{ext}");
+            assert_eq!(
+                system.rule_for(Path::new(&name)).unwrap().index,
+                slot,
+                "{ext}"
+            );
+        }
+    }
+
+    #[test]
+    fn apple_disk_layout_drives_launch_and_favourite_without_overriding_custom_slots() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!(
+            "degauss-apple-disks-{}",
+            crate::web::random_token().unwrap()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let iigs = shipped_system("AppleIIGS", vec![root.clone()]);
+        let lisa = shipped_system("AppleLisa", vec![root.clone()]);
+        let check = |system: &SystemConfig, name: &str, size: u64, data: &[u8], drive: u8| {
+            let path = root.join(name);
+            let mut file = std::fs::File::create(&path).unwrap();
+            file.write_all(data).unwrap();
+            file.set_len(size).unwrap();
+            assert!(system.accepts(&path), "{name}");
+            let launch = plan(system, &path, &root.join("send.mgl")).unwrap();
+            for xml in [launch.mgl, favorite_mgl(system, &path).unwrap().unwrap()] {
+                assert!(
+                    xml.contains(&format!("type=\"s\" index=\"{drive}\"")),
+                    "{name}: {xml}"
+                );
+            }
+        };
+        for ext in ["img", "image"] {
+            let name = format!("Lisa.{ext}");
+            check(&lisa, &name, 9728 * 532, &[], 0);
+            for size in [
+                409600, 409684, 419284, 819200, 819284, 838484, 871424, 871508, 891932, 892928,
+            ] {
+                check(&lisa, &name, size, &[], 1);
+            }
+        }
+        for ext in ["dc", "dc4", "dc42", "dsk"] {
+            check(&lisa, &format!("Lisa.{ext}"), 419284, &[], 1);
+        }
+        check(&lisa, "Disk.vhd", 9728 * 532, &[], 0);
+        for ext in ["po", "dsk"] {
+            let name = format!("IIgs.{ext}");
+            check(&iigs, &name, 819200, &[], 2);
+            check(&iigs, &name, 143360, &[], 3);
+        }
+        check(&iigs, "Disk.nib", 232960, &[], 3);
+        check(&iigs, "Disk.dsk", 232960, &[], 3);
+        let mut smartport = iigs.clone();
+        smartport.rbf = "_Computer/Custom".into();
+        smartport.launch.retain(|r| r.index == 0);
+        let saved_drive = |name: &str, slot| {
+            let saved = favorite_mgl(&smartport, &root.join(name)).unwrap().unwrap();
+            assert!(saved.contains(r#"type="s" index="0""#));
+            assert_eq!(
+                favorite_profile_slots(&saved, &root.join("Saved.mgl"), &smartport, &iigs, &iigs)
+                    .unwrap(),
+                saved.replace("index=\"0\"", &format!("index=\"{slot}\""))
+            );
+        };
+        // Both floppy sizes can be explicit SmartPort disks in legacy MGLs.
+        for size in [143360, 819200] {
+            check(
+                &iigs,
+                "Saved.po",
+                size,
+                &[],
+                if size == 143360 { 3 } else { 2 },
+            );
+            saved_drive("Saved.po", 0);
+        }
+        for ext in ["po", "hdv", "iso", "img"] {
+            check(&iigs, &format!("Volume.{ext}"), 5242880, &[], 0);
+            check(&iigs, &format!("Small.{ext}"), 455 * 512, &[], 0);
+        }
+        let mut h = [0u8; 128];
+        h[..4].copy_from_slice(b"2IMG");
+        h[8] = 64;
+        h[24] = 64;
+        for (kind, len, slot) in [
+            (0, 143360u32, 3),
+            (1, 143360, 3),
+            (2, 232960, 3),
+            (1, 232960, 0),
+            (1, 819200, 2),
+            (1, 5 * 1024 * 1024, 0),
+        ] {
+            h[12] = kind;
+            h[28..32].copy_from_slice(&len.to_le_bytes());
+            check(&iigs, "IIgs.2mg", 64 + u64::from(len), &h, slot);
+            saved_drive("IIgs.2mg", if kind == 1 { 0 } else { 3 });
+        }
+        h[28..32].copy_from_slice(&513u32.to_le_bytes());
+        check(&iigs, "Partial.2mg", 64 + 513 + 512, &h, 0);
+        assert!(iigs_slot(&h, 64 + 512, "2mg", false).is_err());
+        assert!(iigs_slot(&[0; 128], 513, "po", false).is_err());
+        h[20..24].copy_from_slice(&1600u32.to_le_bytes());
+        h[28..32].fill(0);
+        check(&iigs, "IIgs.2mg", 819264, &h, 2);
+        saved_drive("IIgs.2mg", 0);
+        assert!(iigs_slot(&h, 150, "2mg", false).is_err());
+        for (disk_type, index) in [(1, 3), (2, 2)] {
+            let mut w = [0u8; 128];
+            w[..4].copy_from_slice(b"WOZ2");
+            w[12..16].copy_from_slice(b"INFO");
+            w[16] = 60;
+            w[21] = disk_type;
+            check(&iigs, "IIgs.WOZ", 819200, &w, index);
+            check(&iigs, "Wrapped.po", 819200, &w, index);
+            saved_drive("Wrapped.po", index);
+        }
+        let mut old = iigs.clone();
+        old.launch.retain(|r| r.index == 0);
+        check(&old, "custom.po", 819200, &[], 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn mac_iici_img_role_uses_native_floppy_geometry_and_scsi_signature() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("degauss-iici-img-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sys = shipped_system("MACIICI", vec![dir.clone()]);
+        let file = dir.join("Disk.img");
+        let set = |len: u64, header: &[u8]| {
+            let mut f = std::fs::File::create(&file).unwrap();
+            f.write_all(header).unwrap();
+            f.set_len(len).unwrap();
+        };
+        for n in [409600, 819200, 737280, 1474560] {
+            set(n, &[]);
+            assert_eq!(rule_for(&sys, &file).unwrap().index, 0);
+        }
+        let mut dc = [0u8; 84];
+        dc[0] = 4;
+        dc[64..68].copy_from_slice(&819200u32.to_be_bytes());
+        dc[80] = 1;
+        dc[82] = 1;
+        set(84 + 819200 + 19200, &dc);
+        assert_eq!(rule_for(&sys, &file).unwrap().index, 0);
+        set(819200, b"ER");
+        let mut upper = sys.clone();
+        for r in &mut upper.launch {
+            r.kind.make_ascii_uppercase();
+        }
+        assert_eq!(
+            rule_for(&upper, &file).unwrap().index,
+            2,
+            "MGL mount types are case-insensitive"
+        );
+        let mut floppy_only = sys.clone();
+        floppy_only.launch.retain(|r| r.index == 0);
+        let mut custom = sys.clone();
+        let mut priority = floppy_only.launch[0].clone();
+        priority.index = 4;
+        custom.launch.insert(0, priority);
+        assert_eq!(
+            rule_for(&custom, &file).unwrap().index,
+            4,
+            "an explicit first custom IMG rule wins"
+        );
+        assert_eq!(
+            rule_for(&floppy_only, &file).unwrap().index,
+            0,
+            "a custom single IMG slot must not be overridden by the shipped dual-slot detection"
+        );
+        assert_eq!(
+            rule_for(&sys, &file).unwrap().index,
+            2,
+            "An Apple hard disk must not be mounted as a floppy"
+        );
+        let favorite = dir.join("Favourites/Launch.mgl");
+        let xml = r#"<mistergamedescription><file type="f" index="0" path="Disk.img"/></mistergamedescription>"#;
+        let source = floppy_only.rule_for(&file).unwrap();
+        let xml = xml.replace("type=\"f\"", &format!("type=\"{}\"", source.kind));
+        let converted = favorite_profile_slots(&xml, &favorite, &floppy_only, &sys, &sys).unwrap();
+        assert!(
+            converted.contains("index=\"2\""),
+            "a relative favourite must inspect the disk in its system folder"
+        );
+        // An archive can contain both kinds of IMG, even with identical
+        // uncompressed sizes. The selected member, not a wildcard or size,
+        // determines the actual drive.
+        let archive = dir.join("Media.zip");
+        let built=std::process::Command::new("python3").args(["-c",
+            "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1],'w',zipfile.ZIP_DEFLATED); z.writestr('Disk [A].img',b'ER'+bytes(819198)); z.writestr('Disk A.img',bytes(819200)); z.writestr('Short.img',b'ER'); z.close()"])
+            .arg(&archive).status().unwrap();
+        assert!(built.success());
+        assert_eq!(
+            rule_for(&sys, &archive.join("Disk [A].img")).unwrap().index,
+            2
+        );
+        assert_eq!(
+            rule_for(&sys, &archive.join("Disk A.img")).unwrap().index,
+            0
+        );
+        assert!(matches!(
+            rule_for(&sys, &archive.join("Short.img")),
+            Err(DegaussError::Io { source, .. }) if source.kind() == std::io::ErrorKind::UnexpectedEof
+        ));
+        set(12 * 1024 * 1024, b"ER");
+        assert_eq!(rule_for(&sys, &file).unwrap().index, 2);
+        set(2, b"ER");
+        assert!(rule_for(&sys, &file).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn pcjr_core_selection_updates_favourite_slots_without_rewriting_saved_files() {
         let root =
@@ -1802,6 +3782,370 @@ mod tests {
                 plan_with_selections(&system, &legacy, &output, &root, false, None, None).unwrap();
             assert!(plan.mgl.is_empty() && plan.command.contains(legacy.to_str().unwrap()));
             assert_eq!(std::fs::read_to_string(&legacy).unwrap(), setup);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn november_computer_media_use_the_shipped_slots_and_keep_legacy_routes() {
+        let root =
+            std::env::temp_dir().join(format!("degauss-media-20261118-{}", std::process::id()));
+        let cores = root.join("_Computer");
+        std::fs::create_dir_all(&cores).unwrap();
+        let output = root.join("generated.mgl");
+        type Route<'a> = (&'a str, &'a str, u8, Option<&'a str>);
+        for (id, basename, routes) in [
+            (
+                "SVI328",
+                "Svi328",
+                &[
+                    ("dsk", "s", 0, Some("20261117")),
+                    ("cas", "f", 2, None),
+                    ("rom", "f", 1, None),
+                    ("bin", "f", 1, None),
+                ][..],
+            ),
+            (
+                "Laser",
+                "Laser310",
+                &[
+                    ("dsk", "s", 1, Some("20261118")),
+                    ("cas", "s", 0, Some("20261118")),
+                    ("wav", "s", 0, Some("20261118")),
+                    ("vz", "f", 1, None),
+                ],
+            ),
+            (
+                "Lynx48",
+                "Lynx48",
+                &[
+                    ("ldf", "s", 0, Some("20261118")),
+                    ("tzx", "f", 1, Some("20261118")),
+                    ("wav", "f", 1, Some("20261118")),
+                    ("tap", "f", 1, None),
+                ],
+            ),
+        ] as [(&str, &str, &[Route<'_>]); 3]
+        {
+            let games = root.join("games").join(id);
+            std::fs::create_dir_all(&games).unwrap();
+            let system = shipped_system(id, vec![games.clone()]);
+            for date in ["20250907", "20261117", "20261118"] {
+                let core = cores.join(format!("{basename}_{date}.rbf"));
+                std::fs::write(&core, b"core").unwrap();
+                for &(ext, kind, index, minimum) in routes {
+                    let game = games.join(format!("Game.{ext}"));
+                    std::fs::File::create(&game)
+                        .unwrap()
+                        .set_len(if id == "SVI328" && ext == "dsk" {
+                            172_032
+                        } else {
+                            128
+                        })
+                        .unwrap();
+                    let plan =
+                        plan_with_selections(&system, &game, &output, &root, false, None, None);
+                    let favorite =
+                        favorite_mgl_with_selections(&system, &game, &root, false, None, None);
+                    if let Some(minimum) = minimum.filter(|min| date < *min) {
+                        assert!(
+                            plan.unwrap_err().to_string().contains(minimum),
+                            "{id} {ext}"
+                        );
+                        assert!(favorite.unwrap_err().to_string().contains(minimum));
+                        continue;
+                    }
+                    let text = plan.unwrap().mgl;
+                    let slot = format!("type=\"{kind}\" index=\"{index}\"");
+                    assert!(text.contains(&slot), "{text}");
+                    assert!(favorite.unwrap().unwrap().contains(&slot));
+                    if id == "SVI328" && ext == "dsk" {
+                        assert!(text.find("<file").unwrap() < text.find("<reset").unwrap());
+                    }
+                }
+                if id == "SVI328" || id == "Laser" {
+                    let second = if id == "SVI328" { 1 } else { 2 };
+                    let explicit = games.join("Two drives.mgl");
+                    let text = format!(
+                        r#"<mistergamedescription><rbf>_Computer/{basename}_{date}</rbf><file type="s" index="{second}" path="Game.dsk"/></mistergamedescription>"#
+                    );
+                    std::fs::write(&explicit, &text).unwrap();
+                    let plan = plan_with_selections(
+                        &system,
+                        &explicit,
+                        &output,
+                        &root,
+                        false,
+                        Some("ra"),
+                        None,
+                    );
+                    if date < "20261118" {
+                        assert!(plan.unwrap_err().to_string().contains("20261118"));
+                    } else {
+                        assert!(plan.unwrap().mgl.is_empty());
+                    }
+                    assert_eq!(std::fs::read_to_string(&explicit).unwrap(), text);
+                }
+                std::fs::remove_file(core).unwrap();
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn svi_floppy_geometry_and_blank_recording_template_only_filter_that_library() {
+        let root =
+            std::env::temp_dir().join(format!("degauss-svi-geometry-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let svi = shipped_system("SVI328", vec![root.clone()]);
+        let laser = shipped_system("Laser", vec![root.clone()]);
+        for (name, size) in [
+            ("Single.dsk", 172_032),
+            ("Double.DSK", 346_112),
+            ("Other.dsk", 100),
+            ("blank_tape_64k.CAS", 65536),
+            ("Recorded.cas", 65536),
+        ] {
+            std::fs::File::create(root.join(name))
+                .unwrap()
+                .set_len(size)
+                .unwrap();
+        }
+        let archive = root.join("Inside.zip");
+        std::fs::write(
+            &archive,
+            crate::zip::tests_archive(&["Wrong.dsk", "blank_tape_64k.cas", "Only.cas"], false),
+        )
+        .unwrap();
+        let lib = crate::browse::Library::open(&svi).unwrap();
+        let (rows, stats) = lib.list(&lib.start(), false).unwrap();
+        assert_eq!(stats.games, 4);
+        assert!(rows.iter().any(|r|matches!(&r.kind,crate::browse::Kind::Play(crate::browse::Launch::File(p)) if p==&archive.join("Only.cas"))));
+        assert!(
+            plan(&svi, &root.join("Other.dsk"), &root.join("launch.mgl"))
+                .unwrap_err()
+                .to_string()
+                .contains("172032")
+        );
+        assert!(laser.accepts_fs_file(&root.join("Other.dsk")).unwrap());
+        assert!(laser.accepts(&root.join("blank_tape_64k.cas")));
+        let mut pinned = svi.clone();
+        pinned.rbf = "_Computer/Svi328_20261118".into();
+        assert!(!pinned.accepts_fs_file(&root.join("Other.dsk")).unwrap());
+        assert!(!pinned.accepts_sized(Path::new("Archived.dsk"), 1_024));
+        assert!(!pinned.accepts(&root.join("blank_tape_64k.cas")));
+        assert!(pinned.accepts_fs_file(&root.join("Double.DSK")).unwrap());
+        assert!(plan(&pinned, &root.join("Other.dsk"), &root.join("launch.mgl")).is_err());
+        let mut unrelated = svi.clone();
+        for reference in ["_Computer/Svi328Other_20261118", "_Other/Svi328_20261118"] {
+            unrelated.rbf = reference.into();
+            assert!(unrelated.accepts_sized(Path::new("Other.dsk"), 1_024));
+            assert!(unrelated.accepts(Path::new("blank_tape_64k.cas")));
+        }
+        // A favourite represents the same disk even if it was replaced after it was saved.
+        let cores = root.join("_Computer");
+        std::fs::create_dir(&cores).unwrap();
+        std::fs::write(cores.join("Svi328_20261118.rbf"), b"core discovery").unwrap();
+        let target = root.join("Single.dsk");
+        let favorite = root.join("Saved.mgl");
+        let output = root.join("launch.mgl");
+        let saved = favorite_mgl_with_selections(&svi, &target, &root, false, None, None)
+            .unwrap()
+            .unwrap();
+        let relative = saved.replace(target.to_str().unwrap(), "Single.dsk");
+        assert_ne!(relative, saved);
+        for xml in [&saved, &relative] {
+            std::fs::write(&favorite, xml).unwrap();
+            assert!(
+                plan_with_selections(&svi, &favorite, &output, &root, false, None, None).is_ok()
+            );
+        }
+        // The final entry is valid in both cases; the earlier drive must also be checked.
+        for (disk, valid) in [("Double.DSK", true), ("Other.dsk", false)] {
+            let multi = relative.replacen(
+                "<file ",
+                &format!("<file delay=\"1\" type=\"s\" index=\"1\" path=\"{disk}\"/>\n<file "),
+                1,
+            );
+            assert_ne!(multi, relative);
+            std::fs::write(&favorite, &multi).unwrap();
+            let result = plan_with_selections(&svi, &favorite, &output, &root, false, None, None);
+            if valid {
+                assert!(result.is_ok());
+            } else {
+                assert!(result.unwrap_err().to_string().contains("172032"));
+            }
+            assert_eq!(std::fs::read_to_string(&favorite).unwrap(), multi);
+        }
+        std::fs::write(&target, b"not a raw SV-328 disk").unwrap();
+        let archived = saved.replace(target.to_str().unwrap(), "Inside.zip/Wrong.dsk");
+        for xml in [saved, relative, archived] {
+            std::fs::write(&favorite, &xml).unwrap();
+            let result = plan_with_selections(&svi, &favorite, &output, &root, false, None, None);
+            assert!(result.unwrap_err().to_string().contains("172032"));
+            assert_eq!(std::fs::read_to_string(&favorite).unwrap(), xml);
+        }
+        #[cfg(unix)]
+        {
+            let link = root.join("Removed disk.dsk");
+            std::os::unix::fs::symlink(root.join("no longer present"), &link).unwrap();
+            assert!(!svi.accepts_fs_file(&link).unwrap());
+            assert!(
+                lib.list(&lib.start(), false).is_ok(),
+                "a dangling disk must not abort indexing"
+            );
+            assert!(
+                plan(&svi, &link, &output).is_err(),
+                "an explicitly launched missing disk still fails"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn new_computer_media_require_the_matching_delivered_core_but_keep_legacy_media() {
+        let root =
+            std::env::temp_dir().join(format!("degauss-media-20261114-{}", std::process::id()));
+        let cores = root.join("_Computer");
+        std::fs::create_dir_all(&cores).unwrap();
+        let output = root.join("launch.mgl");
+        for (id, previous, minimum, new_media, legacy) in [
+            (
+                "AcornElectron",
+                "20261111",
+                "20261114",
+                &["adm", "ssd", "dsd"][..],
+                "adl",
+            ),
+            ("SharpMZ2500", "20261104", "20261113", &["hdm"][..], "d88"),
+            ("VideoBrain", "20261027", "20261113", &["vbc"][..], "bin"),
+        ] {
+            let games = root.join("games").join(id);
+            std::fs::create_dir_all(&games).unwrap();
+            let system = shipped_system(id, vec![games.clone()]);
+            let legacy = games.join(format!("Legacy.{legacy}"));
+            std::fs::write(&legacy, b"media fixture").unwrap();
+            for date in [previous, minimum] {
+                let binary = cores.join(format!("{id}_{date}.rbf"));
+                std::fs::write(&binary, b"core fixture").unwrap();
+                assert!(
+                    plan_with_selections(&system, &legacy, &output, &root, false, None, None)
+                        .is_ok()
+                );
+                for extension in new_media {
+                    let game = games.join(format!("New.{}", extension.to_ascii_uppercase()));
+                    std::fs::write(&game, b"media fixture").unwrap();
+                    let plan =
+                        plan_with_selections(&system, &game, &output, &root, false, None, None);
+                    let favorite =
+                        favorite_mgl_with_selections(&system, &game, &root, false, None, None);
+                    if date == previous {
+                        assert!(
+                            plan.unwrap_err().to_string().contains(minimum),
+                            "{id}/{extension}"
+                        );
+                        assert!(
+                            favorite.unwrap_err().to_string().contains(minimum),
+                            "{id}/{extension}"
+                        );
+                    } else {
+                        assert!(plan
+                            .unwrap()
+                            .mgl
+                            .contains(&format!("_Computer/{id}_{minimum}")));
+                        assert!(favorite
+                            .unwrap()
+                            .unwrap()
+                            .contains(&format!("<rbf>_Computer/{id}</rbf>")));
+                    }
+                }
+                std::fs::remove_file(binary).unwrap();
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn dated_sharp_and_videobrain_media_follow_only_compatible_native_builds() {
+        let root =
+            std::env::temp_dir().join(format!("degauss-media-dual-prefix-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("_Computer")).unwrap();
+        std::fs::create_dir_all(root.join("_Unstable")).unwrap();
+        let table = crate::systems::load_table(Path::new("assets/systems.toml")).unwrap();
+        let output = root.join("handoff.mgl");
+        for (id, extension) in [("SharpMZ2500", "hdm"), ("VideoBrain", "vbc")] {
+            let games = root.join("games").join(id);
+            std::fs::create_dir_all(&games).unwrap();
+            let game = games.join(format!("New.{extension}"));
+            std::fs::write(&game, b"media fixture").unwrap();
+            let latest = format!("_Computer/{id}_20261113");
+            let dual = format!("_Computer/{id}_DualSDRAM");
+            let profile = format!("dual-sdram:{dual}");
+            let old = root.join(format!("{dual}_20261112.rbf"));
+            let nightly =
+                format!("_Unstable/{id}_DualSDRAM_unstable_20261112_1234_a1b2c3d_DB9.rbf");
+            std::fs::write(root.join(format!("{latest}.rbf")), b"standard").unwrap();
+            std::fs::write(&old, b"old dual").unwrap();
+            std::fs::write(root.join(&nightly), b"old dual nightly").unwrap();
+            let system = crate::systems::discover_checked(
+                &table,
+                &[root.join("games")],
+                None,
+                &crate::systems::CoreIndex::read(&root),
+            )
+            .unwrap()
+            .into_iter()
+            .find(|system| system.def.id == id)
+            .unwrap()
+            .to_config();
+
+            for version in [Some("standard"), Some(nightly.as_str())] {
+                let err = plan_with_selections(
+                    &system,
+                    &game,
+                    &output,
+                    &root,
+                    false,
+                    version,
+                    Some(&profile),
+                )
+                .unwrap_err();
+                assert!(err.to_string().contains("20261113"), "{id}: {err}");
+            }
+
+            let favorite =
+                favorite_mgl_with_selections(&system, &game, &root, false, Some("standard"), None)
+                    .unwrap()
+                    .unwrap();
+            // The lexically later dual filename wins Main's undated prefix.
+            assert!(
+                favorite.contains(&format!("<rbf degauss-follow-core=\"1\">{latest}</rbf>")),
+                "{favorite}"
+            );
+            let saved = games.join("Saved.mgl");
+            std::fs::write(&saved, favorite).unwrap();
+            let replacement = format!("_Computer/{id}_20261114");
+            std::fs::rename(
+                root.join(format!("{latest}.rbf")),
+                root.join(format!("{replacement}.rbf")),
+            )
+            .unwrap();
+            let launched =
+                plan_with_selections(&system, &saved, &output, &root, false, None, None).unwrap();
+            assert!(launched.mgl.contains(&format!(">{replacement}</rbf>")));
+
+            std::fs::rename(old, root.join(format!("{dual}_20261113.rbf"))).unwrap();
+            let plan = plan_with_selections(
+                &system,
+                &game,
+                &output,
+                &root,
+                false,
+                Some("standard"),
+                Some(&profile),
+            )
+            .unwrap();
+            assert!(plan.mgl.contains(&format!("<rbf>{dual}_20261113</rbf>")));
         }
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -3363,6 +5707,25 @@ mod tests {
             &fixed,
             &crate::browse::Launch::File(PathBuf::from("/games/C64/Game.prg"))
         ));
+        let mut settings = crate::settings::Settings::default();
+        settings
+            .core_choices
+            .insert("C64".into(), "standard".into());
+        for (cfg, path) in [
+            (&fixed, "/games/C64/Game.prg"),
+            (&system, "/fav/Game.mgl"),
+            (&system, "/fav/Game.mra"),
+            (&system, "/fav/Core.rbf"),
+        ] {
+            let game = crate::browse::Launch::File(path.into());
+            let key = crate::game_launch_cores::key(&game);
+            crate::game_launch_cores::set_version(&mut settings, "C64", &key, Some("ra"));
+            assert_eq!(
+                crate::game_launch_cores::effective_version(&settings, "C64", &game, cfg),
+                Some("standard"),
+                "a stale override cannot redirect a fixed launch: {path}"
+            );
+        }
         assert!(game_core_selectable(
             &system,
             &crate::browse::Launch::AmigaVision {

@@ -5,10 +5,12 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tarfile
 import tempfile
+import textwrap
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -18,6 +20,29 @@ spec.loader.exec_module(package_ra)
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_hosted_ra_build_uses_the_runner_that_passes_its_sanitized_tests(self):
+        def runner(workflow, job):
+            source = (ROOT / '.github/workflows' / workflow).read_text()
+            match = re.search(rf'^  {job}:\n(?:    [^\n]*\n)*?    runs-on: (\S+)$', source, re.M)
+            self.assertIsNotNone(match, f'Missing runner for {job}')
+            return match[1]
+
+        checked = runner('check.yml', 'ra-controller-integration')
+        self.assertNotEqual(checked, 'ubuntu-latest')
+        self.assertEqual(runner('release.yml', 'ra-main'), checked)
+
+    def test_tag_rebuild_uses_requested_version_not_the_workflow_branch(self):
+        workflow = (ROOT / '.github/workflows/release.yml').read_text()
+        step = workflow.split('      - name: Check the tag and the crate say the same version\n', 1)[1]
+        guard = textwrap.dedent(step.split('        run: |\n', 1)[1].split('\n      - ', 1)[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            (pathlib.Path(tmp) / 'Cargo.toml').write_text('version = "1.2.3"\n')
+            for tag, expected in [('v1.2.3', 0), ('v1.2.4', 1), ('1.2.3', 1)]:
+                with self.subTest(tag=tag):
+                    result = subprocess.run(['bash', '-ec', guard], cwd=tmp, capture_output=True,
+                                            env={**os.environ, 'GITHUB_REF_NAME': 'main', 'RELEASE_NAME': tag})
+                    self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+
     def test_controller_controls_ship_with_the_ra_frontend_integration(self):
         patch = (ROOT / 'support/ra-main/frontend.patch').read_text()
         build = (ROOT / 'scripts/build-ra-main.sh').read_text()
@@ -54,10 +79,12 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn('DEGAUSS_NATIVE_SCRIPT_EXIT = 42', patch)
         self.assertIn('809893ddb8e3f7f40797579e0ed8178b03d558f8', build)
 
-    def test_ra_backend_pins_the_1151_source_archive_not_the_runtime_zip(self):
+    def test_ra_backend_pins_1180_source_and_checks_both_cd_io_hooks(self):
         build = (ROOT / 'scripts/build-ra-main.sh').read_text()
-        self.assertIn('source_pin=69f1249065f1ff3d04f5f9242355a1d5475170fe\n', build)
-        self.assertIn('archive_sha=81b7bf0289bb3d7aefe478a2209bea073881dac7d3d859e610ede47ddfaf5ffe\n', build)
+        self.assertIn('source_pin=ecb68b761d0da9bd628a4b98b99ef3d6470c96c6\n', build)
+        self.assertIn('archive_sha=842924dc1c0f5662e5cb9f68327223ee26b6ea359e7b475865601c694a734c06\n', build)
+        self.assertIn(' T __wrap_rc_evaluate_trigger$', build)
+        self.assertIn(' T __wrap_rc_evaluate_lboard$', build)
         self.assertIn('cacert-2026-11-05.pem', build)
         self.assertIn('ca_sha=427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285\n', build)
         self.assertIn('patch --fuzz=0', build)
@@ -157,6 +184,38 @@ class ReleaseTests(unittest.TestCase):
         expected = (menu_dir / 'menu.rbf.sha256').read_text().split()[0]
         actual = hashlib.sha256((menu_dir / 'menu.rbf').read_bytes()).hexdigest()
         self.assertEqual(actual, expected)
+
+    def test_menu_source_notice_matches_the_synthesis_base_and_native_clock(self):
+        menu_dir = ROOT / 'support/menu-core'
+        notice = (menu_dir / 'Degauss_Menu.SOURCE.txt').read_text()
+        revision = notice.split('Upstream source revision:\n', 1)[1].split()[0]
+        self.assertIsNotNone(re.fullmatch('[0-9a-f]{40}', revision), 'the shipped Menu notice must select a real source revision')
+        workflow = (ROOT / '.github/workflows/release.yml').read_text()
+        menu_checkout = workflow.split('repository: MiSTer-devel/Menu_MiSTer', 1)[1].split('path:', 1)[0]
+        self.assertIn('ref: ${{ steps.menu-source.outputs.sha }}', menu_checkout)
+        step = workflow.split('id: menu-source\n', 1)[1].split('run: |\n', 1)[1].split('\n      - name:', 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            path = base / 'support/menu-core/Degauss_Menu.SOURCE.txt'
+            path.parent.mkdir(parents=True)
+            output = base / 'outputs'
+            for selected in [revision, '5502db909c66c65075c63e79c020cd550462c21c', 'invalid', None]:
+                if selected is not None:
+                    path.write_text(notice.replace(revision, selected))
+                else:
+                    path.unlink()
+                output.write_text('')
+                result = subprocess.run(['bash', '-c', textwrap.dedent(step)], cwd=base,
+                                        env=dict(os.environ, GITHUB_OUTPUT=str(output)), capture_output=True)
+                if selected and re.fullmatch('[0-9a-f]{40}', selected):
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(output.read_text().strip(), 'sha=' + selected)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(output.read_text(), '')
+        self.assertIn('100 MHz', notice)
+        patch = (menu_dir / 'degauss-menu-0.9.1.patch').read_text()
+        self.assertIn("+wire native_fb_ce = native_ce_phase == 3'd4;", patch)
 
     def test_degauss_menu_native_framebuffer_window_uses_inclusive_bounds(self):
         patch = (ROOT / 'support/menu-core/degauss-menu-0.9.1.patch').read_text()
@@ -269,7 +328,8 @@ class ReleaseTests(unittest.TestCase):
                             'source/LICENSE', 'source/Makefile', 'source/ra_http.cpp',
                             'rebuild/scripts/build-ra-main.sh', 'rebuild/scripts/package-ra-main.py',
                             'rebuild/support/ra-main/frontend.patch', 'rebuild/support/ra-main/tls.patch',
-                            'rebuild/support/ra-main/controller.patch', 'rebuild/support/ra-main/mgl-pages.patch', 'rebuild/support/ra-main/Dockerfile')
+                            'rebuild/support/ra-main/controller.patch', 'rebuild/support/ra-main/mgl-pages.patch',
+                            'rebuild/support/ra-main/media.patch', 'rebuild/support/ra-main/Dockerfile')
                 previous_mask = os.umask(mask)
                 try:
                     for name in required:
@@ -302,6 +362,7 @@ class ReleaseTests(unittest.TestCase):
                         'rebuild/scripts/build-ra-main.sh', 'rebuild/scripts/package-ra-main.py',
                         'rebuild/support/ra-main/frontend.patch', 'rebuild/support/ra-main/tls.patch',
                         'rebuild/support/ra-main/controller.patch', 'rebuild/support/ra-main/mgl-pages.patch',
+                        'rebuild/support/ra-main/media.patch',
                         'rebuild/support/ra-main/Dockerfile', 'source/bin/MiSTer',
                         'source/lib/example/bin/build-input')
             for name in required:
@@ -316,6 +377,7 @@ class ReleaseTests(unittest.TestCase):
                     self.assertEqual((member.uid, member.gid, member.uname, member.gname, member.mtime), (0, 0, '', '', 0))
                 self.assertIn('ra-main-source/source/ra_http.cpp', members)
                 self.assertIn('ra-main-source/rebuild/scripts/package-ra-main.py', members)
+                self.assertIn('ra-main-source/rebuild/support/ra-main/media.patch', members)
                 self.assertIn('ra-main-source/source/lib/example/bin/build-input', members)
                 self.assertNotIn('ra-main-source/source/bin/MiSTer', members)
             expected = hashlib.sha256(archive.read_bytes()).hexdigest()

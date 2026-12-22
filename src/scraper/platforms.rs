@@ -24,6 +24,7 @@ fn built_in(system: &str) -> Option<u32> {
         "Amstrad" => 65,
         "AppleII" => 86,
         "AppleIIGS" => 217,
+        "NGage" => 30,
         // ScreenScraper calls the shared Tandy MC-10 / Matra Alice family
         // "Alice" and lists Degauss's .c10 format for it.
         "AliceMC10" => 311,
@@ -80,7 +81,7 @@ fn built_in(system: &str) -> Option<u32> {
         "MyVision" => 305,
         // These indexed libraries have no reviewed ScreenScraper platform.
         // An explicit user override still takes priority.
-        "MTX512" | "PC6001" => return None,
+        "MTX512" | "PC6001" | "PC8001" => return None,
         "Odyssey2" => 104,
         "MasterSystem" => 2,
         "MegaDuck" => 90,
@@ -120,6 +121,7 @@ fn built_in(system: &str) -> Option<u32> {
         "TurboGrafx16CD" => 114,
         "VC4000" => 281,
         "Vectrex" => 102,
+        "VG5000" => 261,
         "VirtualBoy" => 11,
         "CreatiVision" => 241,
         "WonderSwan" => 45,
@@ -153,6 +155,7 @@ mod tests {
         assert_eq!(id_for("Lynx48", &none), Some(88));
         assert_eq!(id_for("AliceMC10", &none), Some(311));
         assert_eq!(id_for("ColecoAdam", &none), Some(89));
+        assert_eq!(id_for("VG5000", &none), Some(261));
         for (system, id) in [
             ("CoCo3", 144),
             ("EG2000", 92),
@@ -233,20 +236,28 @@ mod tests {
             "CasioPV2000",
             "Chip8",
             "Cray-XMP",
+            "DECAlphaStation200",
             "EDSAC",
             "Enterprise",
+            "EXL100",
             "Favorites",
             "Galaksija",
             "GameKing",
             "Groovy",
             "Interact",
             "Homelab",
+            "HP9K385",
+            "HP9K715",
+            "IBMRS6K7248",
             "IQ151",
             "JR100",
             "Laser",
+            "LASER500",
+            "MACIICI",
             "MACIICX",
             "MACSE30",
             "MTX512",
+            "MacPPC7300",
             "MacQuadra800",
             "Marty",
             "MultiComp",
@@ -254,15 +265,23 @@ mod tests {
             "NeXT-Color",
             "Neon",
             "Orao",
+            "Osborne",
             "OtherCores",
+            "P2000T",
             "PC6001",
+            "PC8001",
+            "PCAT-286",
+            "PCFX",
             "PCXT",
             "PCjr",
             "PDP1",
+            "Pasopia7",
+            "Pippin",
             "PMD85",
             "PocketStation",
             "QL",
             "RX78",
+            "SC3000",
             "Specialist",
             "SonySMC777",
             "SharpMZ2500",
@@ -284,6 +303,7 @@ mod tests {
             "UtilityCores",
             "Vector06C",
             "VideoBrain",
+            "XL1200",
             "ZXNext",
         ]
         .into_iter()

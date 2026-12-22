@@ -9,6 +9,8 @@ mod explore_acceptance_tests;
 mod folder_options_acceptance_tests;
 #[path = "home_acceptance_tests.rs"]
 mod home_acceptance_tests;
+#[path = "text_scroll_acceptance_tests.rs"]
+pub(super) mod text_scroll_acceptance_tests;
 #[path = "web_acceptance_tests.rs"]
 mod web_acceptance_tests;
 
@@ -265,6 +267,7 @@ fn every_existing_action_remains_reachable_without_a_placeholder_submenu() {
         image_override: None,
         game_data_source: true,
         game_launch_core: true,
+        game_core_version: true,
         artwork_pack_match: false,
         launch_core: true,
         core_version: true,
@@ -323,6 +326,7 @@ fn every_existing_action_remains_reachable_without_a_placeholder_submenu() {
         actual.extend(labels);
     }
     let expected: std::collections::BTreeSet<_> = [
+        GAME_CORE_VERSION,
         GAME_INFORMATION,
         RANDOM,
         RANDOM_FAVORITE,
@@ -414,6 +418,7 @@ fn unopened_fixture_app_with_rotation(
         })
         .collect();
     let loaded = Loaded {
+        catalogue_location: None,
         config,
         settings,
         settings_path: root.join("settings.toml"),
@@ -545,6 +550,899 @@ fn run_connection_indicators_flow(root: &Path, window: Rc<MinimalSoftwareWindow>
         app.ui.get_ethernet(),
         "bar visibility does not change connection state"
     );
+    app.ui.hide().unwrap();
+}
+
+fn run_about_address_layout(root: &Path, window: Rc<MinimalSoftwareWindow>) {
+    let mut app = fixture_app(root, window, Settings::default());
+    app.physical_width = 352;
+    app.physical_height = 240;
+    app.width = 352;
+    app.height = 240;
+    app.window.set_size(slint::PhysicalSize::new(352, 240));
+    app.set_screen(Screen::About);
+    app.ui.show().unwrap();
+    let mut pixels = |label: &str| {
+        app.ui.set_about_ip(label.into());
+        let mut surface =
+            crate::surface::MemorySurface::new(352, 240, crate::surface::PixelFormat::Rgb565);
+        let mut presenter =
+            Presenter::with_rotation(surface.geometry(), PresentMode::Direct, app.screen_rotation);
+        presenter.force_repaint(&app.window);
+        app.render_once(&mut surface, &mut presenter).unwrap();
+        surface.bytes().to_vec()
+    };
+    let empty = pixels("");
+    let address = pixels("IP: 192.0.2.1");
+    // At 352×240 the wordmark starts 18% down the screen; each RGB565 pixel is two bytes.
+    let logo_start = (240 * 18 / 100) * 352 * 2;
+    assert!(
+        empty[..logo_start] != address[..logo_start],
+        "the address must be visible above the CRT wordmark"
+    );
+    assert!(
+        empty[logo_start..] == address[logo_start..],
+        "the address must not change the wordmark or lower rows"
+    );
+    app.set_screen(Screen::Splash);
+    app.refresh();
+    assert!(
+        app.ui.get_about_ip().is_empty(),
+        "the startup wordmark must stay unchanged"
+    );
+    app.ui.hide().unwrap();
+}
+
+fn run_guide_setup_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
+    let root = root.join("guide-settings");
+    std::fs::create_dir_all(root.join("games/NES")).unwrap();
+    for file in ["First Game.nes", "Second Game.nes"] {
+        std::fs::write(root.join("games/NES").join(file), b"fixture").unwrap();
+    }
+    // Finish first-run indexing before driving the settings. During initial
+    // indexing some inputs belong to its progress dialogue, not to Options.
+    let mut app = fixture_app(&root, window, Settings::default());
+    assert_eq!(app.settings.ai_enabled, None);
+    assert!(app.ai.job.is_none() && !root.join(guides::KEY_FILE).exists());
+    select_option(&mut app, OptionsPage::Library, OptionId::AiGuides);
+    app.handle(Action::Accept);
+    assert!(
+        app.ai.page == Some(AiPage::Setup),
+        "library selection {:?}, screen {:?}, message {:?}",
+        app.active_list().selected(),
+        app.screen,
+        app.message
+    );
+    app.handle(Action::Accept);
+    assert_eq!(
+        Settings::load(&app.settings_path).unwrap().ai_enabled,
+        Some(true)
+    );
+    app.handle(Action::Down);
+    app.handle(Action::Accept);
+    assert_eq!(app.ai_provider(), guides::Provider::Claude);
+    assert!(app
+        .ai_start("A guide".into(), false)
+        .unwrap_err()
+        .contains("Claude API key"));
+    assert!(
+        app.ai.job.is_none(),
+        "an unconfigured provider must never receive a request"
+    );
+    app.menu_list.select(2);
+    app.handle(Action::Accept);
+    assert_eq!(app.screen, Screen::NameKeyboard);
+    let input = "a".repeat(256);
+    app.name_keyboard_draft = input.clone();
+    app.pick_name_key();
+    assert_eq!(
+        app.name_keyboard_draft.len(),
+        257,
+        "provider keys do not inherit the filename limit"
+    );
+    app.refresh();
+    assert_eq!(app.ui.get_find_query().as_str(), "*".repeat(257));
+    app.finish_name_keyboard();
+    app.handle(Action::Quit);
+    assert!(
+        !root.join(guides::KEY_FILE).exists(),
+        "cancelling the card-storage prompt must not store a key"
+    );
+    app.open_name_keyboard(NamePurpose::AiKey, "local-unit-token".into());
+    app.finish_name_keyboard();
+    app.menu_list.select(1);
+    app.handle(Action::Accept);
+    let status = app.web_ai_guides().unwrap();
+    assert_eq!(status["configured"], true);
+    assert!(!status.to_string().contains("local-unit-token"));
+
+    std::fs::write(
+        app.ai_user_file(),
+        "# keep this comment\nwait_for_mounts = []\n",
+    )
+    .unwrap();
+    app.ai_menu(AiPage::Manage);
+    app.handle(Action::Accept);
+    app.name_keyboard_draft = "My guide".into();
+    app.finish_name_keyboard();
+    let long = "A".repeat(299);
+    app.name_keyboard_draft = long;
+    app.pick_name_key();
+    app.finish_name_keyboard();
+    let saved = guides::prompts(&app.ai_user_file()).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].1.len(), 300);
+    app.ai.draft_name = "My guide".into();
+    app.ai.old_text = None;
+    app.open_name_keyboard(NamePurpose::AiPromptText, "Keep this draft".into());
+    app.finish_name_keyboard();
+    assert_eq!(app.screen, Screen::NameKeyboard);
+    assert_eq!(app.name_keyboard_draft, "Keep this draft");
+    assert!(app.message.take().is_some());
+    app.ai_menu(AiPage::Manage);
+    assert!(std::fs::read_to_string(app.ai_user_file())
+        .unwrap()
+        .starts_with("# keep this comment\nwait_for_mounts = []\n"));
+
+    let mut picked = information_row();
+    picked.kind = browse::Kind::Play(browse::Launch::File(root.join("games/NES/First Game.nes")));
+    picked.sort_key = picked.name.to_lowercase();
+    let cover = root.join("guide-cover.png");
+    picked.cover = Some(cover.clone());
+    let local = guides::LocalGuide {
+        heading: "Saved story".into(),
+        intro: "Introduction.".into(),
+        unmatched: vec![],
+        games: vec![guides::LocalGame {
+            system: "NES".into(),
+            note: "The recommendation.".into(),
+            row: picked,
+        }],
+        recent: vec![],
+        asked: None,
+    };
+    std::fs::create_dir_all(&app.cache_dir).unwrap();
+    let mut legacy = local.clone();
+    legacy.games[0].row.name.push_str(" · First Game.nes");
+    let legacy_bytes = serde_json::to_vec(&legacy).unwrap();
+    std::fs::write(app.ai_guide_file(), &legacy_bytes).unwrap();
+    // The cached guide is durable, not a second copy of the library's visibility settings.
+    let visible = app.web_ai_guides().unwrap();
+    assert_eq!(
+        visible["guide"]["games"][0]["name"],
+        local.games[0].row.name
+    );
+    assert_eq!(std::fs::read(app.ai_guide_file()).unwrap(), legacy_bytes);
+    app.ai_show_results(0);
+    assert_eq!(
+        app.explore_selected().unwrap().row.name,
+        local.games[0].row.name
+    );
+    app.ai_leave_results();
+    assert!(
+        visible["guide"]["ask_again_id"].is_null(),
+        "an older saved answer can be read but its question cannot be reconstructed"
+    );
+    assert!(app
+        .ai_ask_again(Some("old"), true)
+        .unwrap_err()
+        .contains("wasn’t saved"));
+    let handle = visible["guide"]["games"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let details_job =
+        web_acceptance_tests::command(&mut app, json!({"action":"game", "id":handle}));
+    let details = web_acceptance_tests::completed(&mut app, details_job);
+    assert_eq!(
+        details["id"], handle,
+        "Actions on an AI result retain its visibility checks"
+    );
+    let picked_launch = match &local.games[0].row.kind {
+        browse::Kind::Play(l) => l.clone(),
+        _ => unreachable!(),
+    };
+    crate::history::Played::record(
+        &crate::history::path_beside(&app.settings_path),
+        &crate::history::Entry {
+            system: "NES".into(),
+            name: "First Game".into(),
+            launch: picked_launch,
+        },
+    )
+    .unwrap();
+    let mut two = local.clone();
+    let mut second = two.games[0].clone();
+    second.row.kind =
+        browse::Kind::Play(browse::Launch::File(root.join("games/NES/Second Game.nes")));
+    second.row.name = "Second Game".into();
+    two.games.push(second);
+    app.ai.guide = Some(two.clone());
+    app.ai_show_results(0);
+    assert_eq!(
+        app.explore
+            .catalogue
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .map(|e| e.played)
+            .collect::<Vec<_>>(),
+        [true, false]
+    );
+    app.ai_story(1);
+    assert_eq!(
+        app.position().selected,
+        1,
+        "launching from the second pick returns to the second pick"
+    );
+    let clean_settings = app.settings.clone();
+    let mut hidden = clean_settings.clone();
+    hidden.hidden_paths.push(row_key(&two.games[1].row));
+    app.web_save(hidden).unwrap();
+    assert_eq!(app.screen, Screen::Browse);
+    assert_eq!(app.explore.matches.len(), 1);
+    app.explore.query.play_history = crate::explore::PlayHistory::Played;
+    app.filter = "Example".into();
+    app.filter_explore(false);
+    app.web_save(clean_settings).unwrap();
+    assert_eq!(app.filter, "Example");
+    assert_eq!(
+        app.explore.query.play_history,
+        crate::explore::PlayHistory::Played
+    );
+    assert_eq!(app.explore.matches.len(), 1);
+    app.ai_leave_results();
+    // Same rendered title, different launches within this answer. Both interfaces
+    // retain the provider order and distinguish only the picks actually visible.
+    let mut editions = two.clone();
+    editions.games[1]
+        .row
+        .name
+        .clone_from(&local.games[0].row.name);
+    app.ai.guide = Some(editions);
+    app.ai_show_results(0);
+    let web = app.web_ai_guides().unwrap();
+    for (index, filename) in ["First Game.nes", "Second Game.nes"].iter().enumerate() {
+        let label = format!("{} · {filename}", local.games[0].row.name);
+        assert_eq!(
+            app.explore.catalogue.as_ref().unwrap().entries[index]
+                .row
+                .name,
+            label
+        );
+        assert_eq!(web["guide"]["games"][index]["name"], label);
+    }
+    let mut hidden = app.settings.clone();
+    hidden.hidden_paths.push(row_key(&two.games[1].row));
+    let both = app.settings.clone();
+    app.web_save(hidden).unwrap();
+    assert_eq!(
+        app.explore_selected().unwrap().row.name,
+        local.games[0].row.name
+    );
+    assert_eq!(
+        app.web_ai_guides().unwrap()["guide"]["games"][0]["name"],
+        local.games[0].row.name
+    );
+    app.web_save(both).unwrap();
+    app.ai_leave_results();
+    app.ai.guide = Some(local.clone());
+    let saved_bytes = std::fs::read(app.ai_guide_file()).unwrap();
+    assert!(
+        !String::from_utf8_lossy(&saved_bytes).contains("unmatched"),
+        "old saves need no migration"
+    );
+    assert_eq!(visible["guide"]["unmatched"], json!([]));
+    let hide_key = row_key(&local.games[0].row);
+    app.settings.hidden_paths.push(hide_key.clone());
+    assert!(app.web_ai_guides().unwrap()["guide"]["games"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(app.web_visible_target(&handle).is_none() && app.web_launch(&handle).is_err());
+    app.ai_show_results(0);
+    assert!(app.explore.matches.is_empty() && app.ai_selected_pick().is_none());
+    assert!(app.ai_launch(0).is_none());
+    assert!(app.ai_leave_results());
+    app.show_hidden = true;
+    assert!(app.web_visible_target(&handle).is_some());
+    app.show_hidden = false;
+    app.settings.hidden_paths.retain(|k| k != &hide_key);
+    app.settings.hidden.push("NES".into());
+    assert!(app.web_ai_guides().unwrap()["guide"]["games"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    app.settings.hidden.retain(|s| s != "NES");
+    assert_eq!(
+        app.web_ai_guides().unwrap()["guide"]["games"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(std::fs::read(app.ai_guide_file()).unwrap(), saved_bytes);
+    app.ai_open(AiPage::Prompts);
+    assert_eq!(app.menu[0], guides::LUCKY);
+    assert_eq!(&app.menu[1..3], &[guides::QUICK, "Last Prompt"]);
+    assert_eq!(
+        guides::PROMPTS.iter().map(|p| p.0).collect::<Vec<_>>(),
+        ["Hidden gems", "Quick sessions"]
+    );
+    assert!(app.menu.iter().all(|s| s == guides::LUCKY
+        || s == guides::QUICK
+        || s == "Last Prompt"
+        || guides::PROMPTS.iter().any(|p| p.0 == s)
+        || s == "My guide"));
+    assert!(app.ai_chrome().1.contains("X Options"));
+    app.handle(Action::Context);
+    assert!(app.ai.page == Some(AiPage::Options));
+    assert_eq!(app.menu, ["Manage custom prompts", "AI settings"]);
+    app.handle(Action::Quit);
+    app.menu_list.select(1);
+    app.handle(Action::Accept);
+    assert_eq!(app.screen, Screen::NameKeyboard);
+    let unchanged = std::fs::read(app.ai_user_file()).unwrap();
+    app.ai_finish_input(String::new());
+    assert!(app.message.take().unwrap().contains("1–2000") && app.ai.job.is_none());
+    app.handle(Action::Quit);
+    assert!(app.ai.page == Some(AiPage::Prompts));
+    assert_eq!(std::fs::read(app.ai_guide_file()).unwrap(), saved_bytes);
+    app.ai_choose(AiPage::Prompts, 1).unwrap();
+    app.name_keyboard_draft = "Which games have unusual controls?".into();
+    app.finish_name_keyboard();
+    assert!(app.ai.job.is_some() && app.ai.page == Some(AiPage::Working));
+    app.ai_cancel();
+    assert_eq!(std::fs::read(app.ai_user_file()).unwrap(), unchanged);
+    assert_eq!(std::fs::read(app.ai_guide_file()).unwrap(), saved_bytes);
+    app.menu_list.select(2);
+    app.handle(Action::Accept);
+    assert_eq!(app.screen, Screen::Browse);
+    assert_eq!(app.current_view_place(), Some(ai_view_place()));
+    assert_eq!(app.current_art().0.as_ref(), Some(&cover));
+    let before = app.global_layout;
+    assert_eq!(app.layout, before);
+    app.step_view_choice(1, false);
+    assert_ne!(app.layout, before);
+    assert_eq!(
+        app.global_layout, before,
+        "AI view choice must not affect other folders"
+    );
+    app.handle(Action::Context);
+    assert!(app.menu.iter().any(|s| s == CHANGE_VIEW));
+    assert!(!app.menu.iter().any(|s| s == AI_ASK_AGAIN));
+    let why = app.menu.iter().position(|s| s == AI_PICK_INFO).unwrap();
+    app.menu_list.select(why);
+    app.handle(Action::Accept);
+    app.refresh();
+    assert_eq!(app.screen, Screen::Information);
+    assert!(app
+        .ui
+        .get_information_text()
+        .contains("The recommendation."));
+    assert!(
+        app.ai.job.is_none(),
+        "Last Prompt must not start a provider request"
+    );
+    assert!(app
+        .ai_start("Other".into(), true)
+        .unwrap_err()
+        .contains("being read on MiSTer"));
+    let mut saved = app.position();
+    saved.category_system.insert("Console".into(), "NES".into());
+    app.category_system.clear();
+    app.handle(Action::Quit);
+    assert_eq!(app.screen, Screen::Browse);
+    app.handle(Action::Quit);
+    assert!(app.ai.previous_explore.is_none() && app.ai.page == Some(AiPage::Prompts));
+    app.restore_position(&saved);
+    assert_eq!(
+        app.category_system.get("Console").map(String::as_str),
+        Some("NES")
+    );
+    assert_eq!(app.screen, Screen::Browse);
+    assert_eq!(app.ai_selected_pick(), Some(0));
+    assert_ne!(
+        app.layout, before,
+        "return to the saved guide respects its assigned layout"
+    );
+    app.handle(Action::Quit);
+    assert!(app.ai.page == Some(AiPage::Prompts));
+    // The previous result can outlive a browser tab or a prompt edit. Repeat the
+    // displayed question, not a new prompt with the same name or another tab's result.
+    let mut repeatable = local.clone();
+    repeatable.unmatched.push(guides::UnmatchedPick {
+        system: "Arcade".into(),
+        title: "Another edition".into(),
+    });
+    repeatable.asked = Some(guides::Asked {
+        id: "displayed-result".into(),
+        question: "Which games use unusual controls?".into(),
+        whole: true,
+    });
+    std::fs::write(
+        app.ai_guide_file(),
+        serde_json::to_vec(&repeatable).unwrap(),
+    )
+    .unwrap();
+    app.ai_read_last().unwrap();
+    assert_eq!(
+        app.web_ai_guides().unwrap()["guide"]["ask_again_id"],
+        "displayed-result"
+    );
+    assert!(app
+        .web_command(WebCommand::AiAskAgain {
+            answer_id: "stale".into()
+        })
+        .is_err());
+    assert!(app.ai.job.is_none());
+    app.ai_show_results(0);
+    assert!(app.here_label().contains("1 unmatched"));
+    let web = app.web_ai_guides().unwrap();
+    assert_eq!(web["guide"]["games"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        web["guide"]["unmatched"],
+        json!([{"system":"Arcade","title":"Another edition"}])
+    );
+    app.handle(Action::Context);
+    app.menu_list
+        .select(app.menu.iter().position(|s| s == AI_UNMATCHED).unwrap());
+    app.handle(Action::Accept);
+    assert_eq!(app.screen, Screen::Browse);
+    assert!(app
+        .message
+        .as_ref()
+        .unwrap()
+        .contains("Arcade · Another edition"));
+    assert!(
+        app.handle(Action::Accept).is_none(),
+        "a read-only name cannot launch"
+    );
+    assert!(app.message.is_none() && app.ai_selected_pick() == Some(0));
+    app.handle(Action::Context);
+    let again = app.menu.iter().position(|s| s == AI_ASK_AGAIN).unwrap();
+    app.menu_list.select(again);
+    app.handle(Action::Accept);
+    let until = Instant::now() + Duration::from_secs(10);
+    while app.ai.job.is_some() && Instant::now() < until {
+        app.ai_poll();
+        std::thread::yield_now();
+    }
+    let ready = app
+        .ai
+        .ready
+        .as_ref()
+        .expect("a whole-catalogue repeat stops before a paid call");
+    assert_eq!(
+        ready.brief.asked.question,
+        "Which games use unusual controls?"
+    );
+    assert!(ready.brief.asked.whole && ready.brief.again);
+    assert_eq!(ready.brief.previous.len(), 1);
+    assert!(
+        app.ai_estimate().ends_with("Confirm?") && !app.ai_estimate().contains("Indexed Coverage")
+    );
+    let notice = app.ai_estimate();
+    assert!(notice.contains("titles and played/unplayed status"));
+    assert!(notice.contains(app.ai_provider().label()));
+    assert_eq!(app.web_ai_guides().unwrap()["confirm"], notice);
+    assert_eq!(app.web_ai_guides().unwrap()["web_controls"], false);
+    app.handle(Action::Quit);
+    assert_eq!(app.screen, Screen::Browse);
+    assert_eq!(
+        app.ai_selected_pick(),
+        Some(0),
+        "Back from the repeat must restore the same answer"
+    );
+    let mut missing = repeatable;
+    missing.games.clear();
+    app.ai_received(missing);
+    assert!(app
+        .message
+        .as_ref()
+        .unwrap()
+        .contains("Arcade · Another edition"));
+    assert!(app.handle(Action::Quit).is_none());
+    assert!(app.ai_selected_pick().is_none());
+    app.handle(Action::Context);
+    assert!(app.menu.iter().any(|s| s == AI_ASK_AGAIN));
+    assert!(!app.menu.iter().any(|s| s == AI_PICK_INFO));
+    app.handle(Action::Quit);
+    app.handle(Action::Quit);
+    std::fs::write(app.ai_guide_file(), b"{").unwrap();
+    app.ai_open(AiPage::Prompts);
+    assert!(app.ai.page == Some(AiPage::Prompts));
+    assert!(app.message.take().unwrap().contains("saved answer"));
+    assert!(app.web_ai_guides().unwrap()["error"]
+        .as_str()
+        .unwrap()
+        .contains("saved answer"));
+    app.ai_start("Whole-library guide".into(), false).unwrap();
+    assert_eq!(app.web_ai_guides().unwrap()["progress"],"Preparing the request",
+        "a warm request must not claim that a system index is being read before the worker reports one");
+    // The preflight worker can queue confirmation, but Cancel must always win and
+    // must not overwrite the last saved guide, even if a terminal event is waiting.
+    app.ai_cancel();
+    app.ai_poll();
+    assert!(app.ai.page == Some(AiPage::Prompts) && app.ai.job.is_none() && app.ai.ready.is_none());
+    assert_eq!(std::fs::read(app.ai_guide_file()).unwrap(), b"{");
+    // The on-device confirmation names the provider selected when typing began,
+    // even if the web settings changed in the meantime. No network call is involved.
+    app.ai_open(AiPage::Setup);
+    app.open_name_keyboard(NamePurpose::AiKey, "local-claude-only".into());
+    app.web_command(WebCommand::AiSetup {
+        revision: app.web_revision(),
+        enabled: true,
+        provider: guides::Provider::OpenAi,
+    })
+    .unwrap();
+    app.finish_name_keyboard();
+    assert!(app.ai_chrome().0.contains("Claude"));
+    app.ai_choose(AiPage::SaveKey, 1).unwrap();
+    assert_eq!(
+        guides::key(app.ai_dir(), guides::Provider::Claude).unwrap(),
+        "local-claude-only"
+    );
+    assert!(guides::key(app.ai_dir(), guides::Provider::OpenAi)
+        .unwrap()
+        .is_empty());
+    app.ai_choose(AiPage::Setup, 3).unwrap();
+    app.web_command(WebCommand::AiSetup {
+        revision: app.web_revision(),
+        enabled: true,
+        provider: guides::Provider::Claude,
+    })
+    .unwrap();
+    assert!(app.ai_chrome().0.contains("OpenAI"));
+    app.ai_choose(AiPage::ClearKey, 1).unwrap();
+    assert_eq!(
+        guides::key(app.ai_dir(), guides::Provider::Claude).unwrap(),
+        "local-claude-only"
+    );
+
+    app.ai.page = None;
+    app.open_explore(None);
+    app.finish_background_work_for_headless();
+    let native_catalogue = std::sync::Arc::clone(&app.explore.catalogue.as_ref().unwrap().data);
+    app.leave_explore();
+    app.ai_open(AiPage::Setup);
+    app.ai_start("Compare my games".into(), true).unwrap();
+    assert!(app.ai_choose(AiPage::Setup, 0).is_err());
+    assert!(app.ai_choose(AiPage::Setup, 1).is_err());
+    let until = Instant::now() + Duration::from_secs(10);
+    while app.ai.job.is_some() && Instant::now() < until {
+        app.ai_poll();
+        std::thread::yield_now();
+    }
+    let estimate = app.web_ai_guides().unwrap()["estimate_id"]
+        .as_str()
+        .expect("whole-catalogue preview")
+        .to_owned();
+    let initial_key = guides::key(app.ai_dir(), guides::Provider::Claude).unwrap();
+    assert!(app
+        .ai_save_key(guides::Provider::Claude, "changed")
+        .is_err());
+    assert_eq!(
+        guides::key(app.ai_dir(), guides::Provider::Claude).unwrap(),
+        initial_key
+    );
+    let visibility = WebHomeEdit::Visibility {
+        key: crate::home::category_key(guides::HOME_CATEGORY),
+        visible: false,
+    };
+    assert!(app.web_edit_home(visibility).is_err());
+    assert!(std::sync::Arc::ptr_eq(&native_catalogue,&app.ai.ready.as_ref().unwrap().catalogue),
+        "web-origin guide preflight must reuse the same catalogue native Explore Games already assembled");
+    app.ai_cancel();
+    app.ai_start("A different question".into(), true).unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while app.ai.job.is_some() && Instant::now() < until {
+        app.ai_poll();
+        std::thread::yield_now();
+    }
+    let replacement = app.web_ai_guides().unwrap();
+    let new_id = replacement["estimate_id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .expect("replacement preflight must publish a confirmable estimate");
+    assert_ne!(new_id, estimate);
+    assert!(app
+        .web_command(WebCommand::AiCancel {
+            operation_id: estimate.clone()
+        })
+        .is_err());
+    assert!(app.ai.ready.is_some());
+    assert!(app
+        .web_command(WebCommand::AiConfirm {
+            estimate_id: estimate
+        })
+        .is_err());
+    app.kiosk_locked = true;
+    assert!(app.ai_confirm().is_err());
+    app.kiosk_locked = false;
+    app.settings.ai_enabled = Some(false);
+    assert!(app.ai_confirm().is_err());
+    app.settings.ai_enabled = Some(true);
+    assert!(
+        app.ai.ready.is_some() && app.ai.job.is_none(),
+        "no stale, locked or disabled approval may start a paid job"
+    );
+    app.ai_cancel();
+    let general = app.web_revision();
+    let stale = app.web_ai_guides().unwrap()["key_revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.ai_save_key(guides::Provider::Claude, &initial_key)
+        .unwrap();
+    assert_eq!(
+        general,
+        app.web_revision(),
+        "a key edit must not invalidate unrelated settings"
+    );
+    assert!(app
+        .web_command(WebCommand::AiKey {
+            revision: stale,
+            provider: guides::Provider::Claude,
+            key: String::new(),
+            accept_card_storage: true
+        })
+        .is_err());
+    assert_eq!(
+        guides::key(app.ai_dir(), guides::Provider::Claude).unwrap(),
+        initial_key
+    );
+    let live = app.web_ai_guides().unwrap()["key_revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(app
+        .web_command(WebCommand::AiKey {
+            revision: live,
+            provider: guides::Provider::Claude,
+            key: initial_key.clone(),
+            accept_card_storage: true
+        })
+        .is_ok());
+    std::fs::write(app.ai_user_file(), b"[").unwrap();
+    app.ai.web_only = false;
+    app.ai_menu(AiPage::Working);
+    app.ai_cancel();
+    assert!(app.ai.page == Some(AiPage::Prompts) && app.ai.custom.is_empty());
+    assert!(app.message.take().unwrap().contains("valid TOML"));
+    let state = app.web_ai_guides().unwrap();
+    assert!(
+        state["prompts"].is_null()
+            && state["prompts_error"]
+                .as_str()
+                .unwrap()
+                .contains("valid TOML")
+    );
+    assert!(state["builtins"].as_array().unwrap().len() > 1);
+    assert_eq!(state["lucky_prompt"], guides::LUCKY_PROMPT);
+    app.ai_input(Action::Quit);
+    assert_eq!(app.screen, Screen::Browse);
+    // Simulate a real destination that rejects replacement. The paid result is
+    // still readable, but a launch cannot resume the older on-disk guide.
+    std::fs::remove_file(app.ai_guide_file()).unwrap();
+    std::fs::create_dir(app.ai_guide_file()).unwrap();
+    app.ai_received(local.clone());
+    assert!(
+        app.ai.guide_unsaved && app.ai.previous_explore.is_some() && app.screen == Screen::Browse
+    );
+    assert!(app.message.take().unwrap().contains("not saved"));
+    app.ai_read_last().unwrap();
+    app.ai_story(0);
+    assert_ne!(app.position().system, AI_RESUME);
+    assert_eq!(
+        app.web_ai_guides().unwrap()["guide"]["title"],
+        "Saved story"
+    );
+    let mut no_matches = local;
+    no_matches.games.clear();
+    no_matches.intro = "None of the installed games match that question.".into();
+    app.ai_received(no_matches.clone());
+    let shown = app.message.take().unwrap();
+    assert!(shown.contains(&no_matches.intro) && shown.contains("not saved"));
+    assert_eq!(
+        app.web_ai_guides().unwrap()["guide"]["intro"],
+        no_matches.intro
+    );
+    app.ui.hide().unwrap();
+}
+
+fn run_discover_cancel_frame(root: &Path, window: Rc<MinimalSoftwareWindow>) {
+    let root = root.join("discover-cancel-frame");
+    let games = root.join("games/NES");
+    std::fs::create_dir_all(&games).unwrap();
+    std::fs::create_dir_all(root.join("_Console")).unwrap();
+    std::fs::write(root.join("_Console/NES_20260101.rbf"), b"fixture").unwrap();
+    let mut rom = vec![0; 16 + 16384];
+    rom[..5].copy_from_slice(b"NES\x1a\x01");
+    let game = games.join("Queued Game.nes");
+    std::fs::write(games.join("Other Game.nes"), &rom).unwrap();
+    std::fs::write(&game, rom).unwrap();
+    let mut app = fixture_app(
+        &root,
+        window,
+        Settings {
+            ai_enabled: Some(true),
+            ..Default::default()
+        },
+    );
+    let row = app.here.iter().find(|row| matches!(&row.kind, browse::Kind::Play(browse::Launch::File(path)) if path == &game)).unwrap().clone();
+    let answer = guides::LocalGuide {
+        heading: "Frame result".into(),
+        intro: String::new(),
+        unmatched: vec![],
+        games: vec![guides::LocalGame {
+            system: "NES".into(),
+            note: String::new(),
+            row,
+        }],
+        recent: vec![],
+        asked: None,
+    };
+    // Time the delayed input at the framebuffer boundary, after the poll
+    // returned empty but before the first pixel of the answer is written.
+    struct TimedSurface<'a> {
+        inner: crate::surface::MemorySurface,
+        first_write: &'a std::cell::Cell<Option<std::time::SystemTime>>,
+    }
+    impl Surface for TimedSurface<'_> {
+        fn geometry(&self) -> crate::surface::Geometry {
+            self.inner.geometry()
+        }
+        fn back_buffer(&mut self) -> &mut [u8] {
+            if self.first_write.get().is_none() {
+                self.first_write.set(Some(std::time::SystemTime::now()));
+            }
+            self.inner.back_buffer()
+        }
+        fn present(&mut self) -> crate::error::Result<()> {
+            self.inner.present()
+        }
+    }
+    let first_write = std::cell::Cell::new(None);
+    let mut surface = TimedSurface {
+        inner: crate::surface::MemorySurface::new(352, 240, crate::surface::PixelFormat::Xrgb8888),
+        first_write: &first_write,
+    };
+    let mut presenter = Presenter::new(surface.geometry(), PresentMode::Direct);
+    for (press_frame, swap, held_on_working) in [
+        (1, false, false),
+        (3, false, false),
+        (3, true, false),
+        (3, false, true),
+    ] {
+        if app.ai.previous_explore.is_some() {
+            assert!(app.ai_leave_results());
+        }
+        app.settings.swap_a_b = Some(swap);
+        let (accept, physical, key_code) = if swap {
+            (Action::Quit, crate::settings::HoldButton::B, 1)
+        } else {
+            (Action::Accept, crate::settings::HoldButton::A, 28)
+        };
+        app.ai_menu(AiPage::Working);
+        if held_on_working {
+            app.settings
+                .set_hold_shortcut(physical, HoldShortcut::Actions);
+            app.hold_shortcuts[physical.index()] = HoldShortcut::Actions;
+            assert!(app.available_hold_shortcuts()[physical.index()].is_none());
+            // Select the progress text: a Down here neither cancels the request
+            // nor starts a browse-only hold gesture.
+            app.menu_list.select(0);
+        } else {
+            app.menu_list
+                .select(app.menu.iter().position(|s| s == "Cancel").unwrap());
+        }
+        app.refresh();
+        app.window.request_redraw();
+        assert!(presenter.draw(&app.window, &mut surface).unwrap().is_some());
+        surface.present().unwrap();
+        first_write.set(None);
+        app.ai.job = Some(guides::Job::with_queued_events([guides::Event::Done(
+            answer.clone(),
+        )]));
+        let mut input_frame = 0;
+        let mut owner_frames = 0;
+        let outcome = app
+            .run(
+                &mut surface,
+                || {
+                    input_frame += 1;
+                    let delayed = press_frame == 3 && input_frame == 2;
+                    let transitions = if held_on_working && input_frame == 1 {
+                        vec![KeyEdge::Down(accept)]
+                    } else if held_on_working && delayed {
+                        vec![KeyEdge::Up(accept)]
+                    } else if input_frame == press_frame || delayed {
+                        vec![KeyEdge::Down(accept), KeyEdge::Up(accept)]
+                    } else {
+                        Vec::new()
+                    };
+                    let edges = transitions
+                        .into_iter()
+                        .map(|edge| {
+                            let at = if delayed
+                                && (held_on_working || matches!(edge, KeyEdge::Down(_)))
+                            {
+                                first_write
+                                    .get()
+                                    .expect("the answer was rendered after the previous input read")
+                            } else {
+                                std::time::SystemTime::now()
+                            };
+                            (
+                                PendingInput::Navigation(crate::input::InputEdge {
+                                    kind: InputKind::Navigation(edge),
+                                    physical_button: Some(physical),
+                                    controller: true,
+                                    source_node: None,
+                                    key_code,
+                                }),
+                                at,
+                            )
+                        })
+                        .collect();
+                    (edges, false)
+                },
+                &mut presenter,
+                || {
+                    owner_frames += 1;
+                    if held_on_working && owner_frames == 2 {
+                        std::thread::sleep(crate::input::SHORTCUT_HOLD);
+                    }
+                    Ok(owner_frames <= press_frame)
+                },
+            )
+            .unwrap();
+        if press_frame == 1 {
+            assert!(
+                matches!(outcome, Outcome::LauncherReplaced),
+                "Cancel on the displayed Working page must not launch the unseen answer: {outcome:?}"
+            );
+            assert!(
+                app.ai.job.is_none() && app.ai.guide.is_none() && !app.ai_guide_file().exists()
+            );
+            assert!(app.ai.page == Some(AiPage::Prompts));
+        } else {
+            if held_on_working {
+                assert!(
+                    app.available_hold_shortcuts()[physical.index()] == Some(HoldShortcut::Actions)
+                );
+            }
+            assert_eq!(
+                input_frame, 3,
+                "a queued press from before the answer was drawn must not launch it: {outcome:?}"
+            );
+            assert!(
+                matches!(&outcome, Outcome::Launch { name, .. } if name == &answer.games[0].row.name),
+                "a fresh A after the answer was displayed must launch its own game: {outcome:?}, {:?}",
+                app.message
+            );
+        }
+    }
+    // A failed request does not cancel a separately failed search-cache save.
+    let warning = "Search list not saved: Read-only file system.";
+    let error = "Could not save the AI catalogue: Read-only file system.";
+    for web in [false, true] {
+        app.ai.web_only = web;
+        app.ai.cache_warning = None;
+        app.ai.error = None;
+        app.message = None;
+        app.ai.job = Some(guides::Job::with_queued_events([
+            guides::Event::CacheWarning(warning.into()),
+            guides::Event::Error(error.into()),
+        ]));
+        app.ai_poll();
+        let state = app.web_ai_guides().unwrap();
+        assert_eq!(state["error"], error);
+        assert_eq!(state["warnings"], serde_json::json!([warning]));
+        assert_eq!(app.message, (!web).then(|| format!("{error}\n\n{warning}")));
+    }
     app.ui.hide().unwrap();
 }
 
@@ -3011,11 +3909,11 @@ fn assert_current_art_matte(app: &mut App, path: &Path, ground: [u8; 3]) {
         .low_resolution_detail_preview_box(art_scale)
         .or_else(|| app.low_resolution_information_preview_box(art_scale));
     let row_box = app.low_resolution_row_preview_box(art_scale);
-    let expected = if is_gallery && app.crt_smoothing() {
+    let expected = if is_gallery && app.image_smoothing() {
         let box_size = app.gallery_covers.area_box().unwrap();
         let mut filtered = crate::covers::CoverCache::new_area(box_size, 1, ground);
         filtered.get(path).unwrap().clone()
-    } else if app.screen == Screen::Screensaver && app.crt_smoothing() {
+    } else if app.screen == Screen::Screensaver && app.image_smoothing() {
         let mut filtered =
             crate::covers::CoverCache::new_area(saver_image_box(app.height), 1, ground);
         filtered.get(path).unwrap().clone()
@@ -3223,7 +4121,7 @@ fn run_artwork_matte_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     }
 
     // The user can regain the original fast sampler without changing
-    // artwork, while HDMI continues to use that sampler automatically.
+    // artwork, while HDMI continues to use that sampler by default.
     select_option(&mut app, OptionsPage::Appearance, OptionId::CrtSmoothing);
     app.handle(Action::Faster);
     assert_eq!(app.settings.crt_smoothing, Some(false));
@@ -3278,7 +4176,7 @@ fn run_artwork_matte_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     app.width = 1280;
     app.height = 720;
     app.apply_geometry();
-    assert!(!app.crt_smoothing());
+    assert!(!app.image_smoothing());
     assert_eq!(app.gallery_covers.area_box(), None);
     let persisted = toml::to_string(&app.settings).unwrap();
     assert_eq!(
@@ -3287,6 +4185,35 @@ fn run_artwork_matte_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
             .crt_smoothing,
         Some(true)
     );
+    assert_eq!(app.option_value(OptionId::HdmiSmoothing), "Off");
+    assert_eq!(app.covers.area_box(), None);
+    assert_eq!(app.group_covers.area_box(), None);
+    select_option(&mut app, OptionsPage::Appearance, OptionId::HdmiSmoothing);
+    app.handle(Action::Faster);
+    app.handle(Action::Quit);
+    assert_eq!(
+        Settings::load(&app.settings_path).unwrap().hdmi_smoothing,
+        Some(true)
+    );
+    assert!(app.image_smoothing());
+    app.screen = Screen::Browse;
+    app.browsing = Browsing::Games;
+    app.apply_geometry();
+    assert_eq!(
+        app.gallery_covers.area_box(),
+        Some(gallery_image_box(app.geometry))
+    );
+    assert_current_art_matte(&mut app, &path, [surface.r, surface.g, surface.b]);
+    app.settings.crt_smoothing = Some(false);
+    assert!(app.image_smoothing());
+    assert!(!smooth_images(&app.settings, 352, 240));
+    assert!(!smooth_images(&app.settings, 288, 640));
+    assert!(smooth_images(&app.settings, 720, 1280));
+    assert!(app.covers.area_box().is_some());
+    assert_eq!(app.covers.area_box(), app.group_covers.area_box());
+    app.settings.hdmi_smoothing = Some(false);
+    app.apply_geometry();
+    assert!(app.covers.area_box().is_none() && app.group_covers.area_box().is_none());
 }
 
 fn run_selected_controls_flow(app: &mut App) {
@@ -3737,6 +4664,7 @@ fn run_kiosk_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
             .find(|def| def.id == "NES")
             .unwrap();
         let loaded = Loaded {
+            catalogue_location: None,
             config,
             settings,
             settings_path: root.join("settings.toml"),
@@ -4026,12 +4954,17 @@ fn run_last_played_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     select_row_named(&mut app, "Current First");
     let Some(Outcome::Launch {
         history,
+        played,
         active_game,
         ..
     }) = app.confirm_launch()
     else {
         panic!("the ordinary fixture game launches: {:?}", app.message);
     };
+    assert!(
+        played.is_some(),
+        "disabling Last Played must not make a successfully launched game unplayed"
+    );
     assert!(history.is_none());
     assert_eq!(active_game, Some(first.clone()));
     assert!(!crate::history::path_beside(&app.settings_path).exists());
@@ -4153,6 +5086,7 @@ fn run_last_played_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     });
     history.save(&history_path).unwrap();
 
+    let reads = crate::cache::SYSTEM_CACHE_READS.get();
     let mut app = unopened_fixture_app(
         &root,
         window.clone(),
@@ -4161,6 +5095,16 @@ fn run_last_played_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
             show_cores: Some(true),
             ..Settings::default()
         },
+    );
+    assert!(app.index.is_some());
+    assert_eq!(
+        app.category_logo(LAST_PLAYED_CATEGORY),
+        Some(media.join("second.png"))
+    );
+    assert_eq!(
+        crate::cache::SYSTEM_CACHE_READS.get() - reads,
+        1,
+        "cached Home must not decode the same system twice for its Last Played preview"
     );
     app.leave_splash();
     app.finish_background_work_for_headless();
@@ -5991,6 +6935,7 @@ fn capture_every_menu_row(app: &mut App, directory: &Path) {
         image_override: None,
         game_data_source: true,
         game_launch_core: true,
+        game_core_version: true,
         artwork_pack_match: false,
         launch_core: true,
         core_version: true,
@@ -6827,6 +7772,48 @@ fn run_information_manual_scroll_flow(root: &Path, window: Rc<MinimalSoftwareWin
     app.refresh();
     assert_eq!(app.ui.get_information_offset(), 0.0);
     capture_live_if_requested(&mut app, "information-reopened-top");
+    // The reader uses screen 6. Setting the error string alone did not draw the
+    // message panel there: exercise the real button and compare the rendered reader.
+    let old_ai = app.settings.ai_enabled.replace(true);
+    app.window
+        .set_size(slint::PhysicalSize::new(app.width, app.height));
+    app.ui.show().unwrap();
+    assert!(guides::key(app.ai_dir(), app.ai_provider())
+        .unwrap()
+        .is_empty());
+    let reader_pixels = |app: &mut App| {
+        app.refresh();
+        let mut surface = crate::surface::MemorySurface::new(
+            app.width,
+            app.height,
+            crate::surface::PixelFormat::Rgb565,
+        );
+        let mut presenter =
+            Presenter::with_rotation(surface.geometry(), PresentMode::Direct, app.screen_rotation);
+        presenter.force_repaint(&app.window);
+        presenter
+            .draw(&app.window, &mut surface)
+            .unwrap()
+            .expect("paint the reader");
+        let row = surface.geometry().line_length;
+        surface.bytes()[(app.height as usize / 3) * row..(app.height as usize * 2 / 3) * row]
+            .to_vec()
+    };
+    let before = reader_pixels(&mut app);
+    assert!(app.ui.get_bottom_controls().contains("Explore similar"));
+    app.handle(Action::Accept);
+    assert!(app.message.as_deref().unwrap().contains("API key"));
+    assert!(
+        app.ai.job.is_none() && before != reader_pixels(&mut app),
+        "missing-key feedback must actually be visible on Game Information"
+    );
+    app.handle(Action::Quit);
+    assert_eq!(app.screen, Screen::Information);
+    assert!(
+        app.message.is_none() && before == reader_pixels(&mut app),
+        "dismissing the error must restore the same reader"
+    );
+    app.settings.ai_enabled = old_ai;
     let at = Instant::now() + INFORMATION_SCROLL_WAIT;
     app.information_scroll_next_at.set(at);
     app.maintain_information_scroll(at - Duration::from_millis(1));
@@ -9201,6 +10188,39 @@ fn run_automatic_pack_consent_flow(root: &Path, window: Rc<MinimalSoftwareWindow
         b"another system's list"
     );
 
+    // Rebuilding the same Pack from Web Access also acknowledges the catalogue
+    // reminder, but only after the cache and index have been installed cleanly.
+    app.message = None;
+    let old_location = app.catalogue_update.location.take();
+    let mut location = crate::catalogue_update::Location::new(
+        &root.join("systems.toml"),
+        &app.settings_path.with_file_name("degauss.toml"),
+    );
+    location.pending = vec!["NES".into()];
+    app.catalogue_update.location = Some(location);
+    let source_settings_before = app.settings.clone();
+    let stored_settings_before = std::fs::read(&app.settings_path).unwrap();
+    let job = web_acceptance_tests::command(&mut app, json!({"action":"rebuild","system":"NES"}));
+    let done = web_acceptance_tests::completed(&mut app, job);
+    assert!(done["warnings"].as_array().unwrap().is_empty());
+    assert_eq!(
+        app.settings, source_settings_before,
+        "a rebuild must not select a different source"
+    );
+    assert_eq!(
+        std::fs::read(&app.settings_path).unwrap(),
+        stored_settings_before,
+        "rebuilding a system must leave the saved preference file untouched"
+    );
+    assert!(app
+        .catalogue_update
+        .location
+        .as_ref()
+        .unwrap()
+        .pending
+        .is_empty());
+    app.catalogue_update.location = old_location;
+
     // Rebuild All reads the accepted system the ordinary way, into its
     // Pack cache and without its Pack: nothing is prepared unasked, and
     // what was written down about the Pack is left as it was. The rows
@@ -9560,6 +10580,34 @@ fn run_automatic_pack_consent_flow(root: &Path, window: Rc<MinimalSoftwareWindow
     );
     assert_complete(&app, 3);
     capture_live_if_requested(&mut app, "source-auto-pack-rebuilt-with-problems");
+    app.message = None;
+    let old_location = app.catalogue_update.location.take();
+    let mut location = crate::catalogue_update::Location::new(
+        &root.join("systems.toml"),
+        &app.settings_path.with_file_name("degauss.toml"),
+    );
+    location.pending = vec!["NES".into()];
+    app.catalogue_update.location = Some(location);
+    let settings_before = std::fs::read(&app.settings_path).unwrap();
+    let job = web_acceptance_tests::command(&mut app, json!({"action":"rebuild","system":"NES"}));
+    let done = web_acceptance_tests::completed(&mut app, job);
+    assert!(
+        done["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().is_some_and(
+                |s| s.contains("Broken.zip") && s.contains("no valid end-of-directory record")
+            )),
+        "{done}"
+    );
+    assert_eq!(
+        app.catalogue_update.location.as_ref().unwrap().pending,
+        ["NES"],
+        "a partial Web rebuild must not clear the reminder"
+    );
+    assert_eq!(std::fs::read(&app.settings_path).unwrap(), settings_before);
+    app.catalogue_update.location = old_location;
     std::fs::remove_file(&broken).unwrap();
     app.message = None;
 
@@ -9784,6 +10832,46 @@ fn run_automatic_pack_consent_flow(root: &Path, window: Rc<MinimalSoftwareWindow
         app.source_label("NeoGeoMVS"),
         format!("Automatic (Using: {SOURCE_GAMELIST})")
     );
+    // Automatic source errors are shared by this pair, but rebuilding Neo Geo
+    // does not repair or validate a damaged Neo Geo MVS source-state file.
+    let sibling_state = crate::cache::artwork_pack_source_path(&app.cache_dir, "NeoGeoMVS");
+    assert!(!sibling_state.exists());
+    let complete_state = std::fs::read(crate::cache::artwork_pack_source_path(
+        &app.cache_dir,
+        "NeoGeo",
+    ))
+    .unwrap();
+    let truncated = &complete_state[..1];
+    std::fs::write(&sibling_state, truncated).unwrap();
+    let resolve_pair = |app: &mut App| {
+        let result = crate::artwork_source::resolve(
+            &app.all_systems,
+            &app.settings,
+            &app.cache_dir,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap()
+        .unwrap();
+        app.apply_resolution(&HashSet::from(["NeoGeo".to_owned()]), &result);
+    };
+    resolve_pair(&mut app);
+    let before = app.web_game_data("NeoGeoMVS").unwrap()["error"].clone();
+    assert!(before.as_str().is_some_and(|error| !error.is_empty()));
+    assert!(app.pack_selected("NeoGeo"));
+    app.message = None;
+    let job =
+        web_acceptance_tests::command(&mut app, json!({"action":"rebuild","system":"NeoGeo"}));
+    let done = web_acceptance_tests::completed(&mut app, job);
+    assert!(done["warnings"].as_array().unwrap().is_empty());
+    assert_eq!(std::fs::read(&sibling_state).unwrap(), truncated);
+    assert_eq!(
+        app.web_game_data("NeoGeoMVS").unwrap()["error"],
+        before,
+        "a clean rebuild of another member must not mask its sibling's unresolved source"
+    );
+    std::fs::remove_file(&sibling_state).unwrap();
+    resolve_pair(&mut app);
+    assert!(app.web_game_data("NeoGeoMVS").unwrap()["error"].is_null());
     leave_system(&mut app);
     app.open_system_by_index(0);
     assert!(
@@ -9909,8 +10997,43 @@ fn run_attract_mode_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     assert_eq!(app.screen, Screen::Browse, "initial read is asynchronous");
     wait_for_attract_job(&mut app);
     assert_eq!(app.screen, Screen::Screensaver);
+    // A browser can send Start while the idle timer already has Attract Mode open.
+    app.web_command(WebCommand::Attract).unwrap();
+    wait_for_attract_job(&mut app);
+    assert_eq!(
+        app.saver_return,
+        Screen::Browse,
+        "a repeated Start must not replace the return screen with the screensaver"
+    );
+    app.web_command(WebCommand::Remote {
+        button: crate::web::api::RemoteButton::Back,
+    })
+    .unwrap();
+    assert_eq!(app.screen, Screen::Browse);
+    app.web_command(WebCommand::Attract).unwrap();
+    wait_for_attract_job(&mut app);
+    app.web_command(WebCommand::Attract).unwrap();
+    wait_for_attract_job(&mut app);
+    app.handle(Action::Quit);
+    assert_eq!(
+        app.screen,
+        Screen::Browse,
+        "physical Back must still exit after two web starts"
+    );
+    app.enter_screensaver();
+    wait_for_attract_job(&mut app);
     app.refresh();
     assert!(app.ui.get_saver_launchable());
+    assert!(
+        !app.ui.get_saver_cover_only(),
+        "Existing installations keep the title and hint"
+    );
+    app.settings.attract_cover_only = Some(true);
+    app.refresh();
+    assert!(
+        app.ui.get_saver_cover_only() && app.ui.get_saver_launchable(),
+        "Removing the overlay must not disable launch"
+    );
     let first = app.saver_center_picture().unwrap().target.unwrap();
     assert_ne!(first.system_id, "C64", "broken art is not a usable system");
     assert!(app
@@ -12158,6 +13281,41 @@ fn run_folder_artwork_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
             .position(|row| row.kind == browse::Kind::Enter(folder_place.clone()))
             .expect("the folder is listed")
     };
+    let folder = folder_at(&app);
+    app.game_list.select(folder);
+    app.open_context();
+    assert!(app
+        .context_actions
+        .iter()
+        .any(|entry| entry == CHANGE_CATEGORY_IMAGE));
+    app.open_category_image_picker();
+    assert_eq!(app.screen, Screen::CategoryImage);
+    let choice = app
+        .menu
+        .iter()
+        .position(|name| name == "custom.png")
+        .unwrap();
+    app.menu_list.select(choice);
+    app.handle(Action::Accept);
+    assert_eq!(app.screen, Screen::Browse);
+    assert_eq!(app.here[folder_at(&app)].cover.as_ref(), Some(&custom));
+    let system = app.open_system.as_deref().unwrap();
+    let persisted = Settings::load(&app.settings_path).unwrap();
+    assert_eq!(
+        persisted.folder_preferences[system][&folder_place.key()]
+            .image
+            .as_deref(),
+        Some("custom.png"),
+    );
+    let target = app
+        .selected_image_target()
+        .expect("folder remains selected");
+    app.clear_category_image(&target);
+    assert_eq!(app.here[folder_at(&app)].cover.as_ref(), Some(&image));
+    assert!(Settings::load(&app.settings_path)
+        .unwrap()
+        .folder_preferences
+        .is_empty());
 
     // Only the picture is taken: the row is still the folder, under its
     // own name, with its own count, and nothing about it is a favourite.
@@ -12831,6 +13989,7 @@ fn run_neogeo_romset_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
             .find(|system| system.id == "NeoGeo")
             .unwrap();
         let loaded = Loaded {
+            catalogue_location: None,
             config,
             settings,
             settings_path: root.join("settings.toml"),
@@ -13903,6 +15062,15 @@ fn run_paged_theme_name_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     app.select(save_as);
     app.handle(Action::Accept);
     assert_eq!(app.theme_editor.as_ref().unwrap().mode, EditorMode::Name);
+    assert!(app.keyboard_text_active());
+    let original_name = app.theme_editor.as_ref().unwrap().name.clone();
+    app.physical_text_edits([TextEdit::Insert('Q')]);
+    assert_eq!(
+        app.theme_editor.as_ref().unwrap().name,
+        format!("{original_name}Q")
+    );
+    app.physical_text_edits([TextEdit::Backspace]);
+    assert_eq!(app.theme_editor.as_ref().unwrap().name, original_name);
     assert_eq!(
         app.theme_editor.as_ref().unwrap().name_page,
         NamePage::Lower
@@ -14203,7 +15371,7 @@ fn run_metadata_filter_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
             "Alpha",
             Some(" Action "),
             "1994-12-03",
-            "1",
+            "1-4",
             "English",
             "Studio A",
             true,
@@ -14339,6 +15507,16 @@ fn run_metadata_filter_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     app.handle(Action::Accept);
     assert_eq!(app.screen, Screen::GameFilters);
 
+    choose_metadata_filter(&mut app, GameFilterField::Players, "4+");
+    assert_eq!(
+        app.here
+            .iter()
+            .map(|row| row.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Nested", "Alpha"],
+        "keep subfolders and include the 1-4 game"
+    );
+    choose_metadata_filter(&mut app, GameFilterField::Players, "Any");
     choose_metadata_filter(&mut app, GameFilterField::Genre, "Action");
     assert_eq!(app.game_filters.label(GameFilterField::Genre), "Action");
     assert_eq!(
@@ -14499,6 +15677,147 @@ fn run_metadata_filter_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
     restarted.ui.hide().unwrap();
 }
 
+fn run_physical_text_flow(root: &Path, window: Rc<MinimalSoftwareWindow>) {
+    let mut app = fixture_app(root, window, Settings::default());
+    assert!(!app.keyboard_text_active());
+    app.open_find(FindMode::Jump);
+    assert!(!app.keyboard_text_active());
+    app.open_find(FindMode::Search);
+    assert!(app.keyboard_text_active());
+    app.start_build(false);
+    assert!(app.build.is_some());
+    assert!(
+        !app.keyboard_text_active(),
+        "indexing owns the visible input"
+    );
+    app.build = None;
+    app.index_terminal = Some(IndexOverview::default());
+    assert!(
+        !app.keyboard_text_active(),
+        "the index report still covers Search"
+    );
+    app.index_terminal = None;
+    assert!(app.keyboard_text_active());
+    app.start_manual_attract_mode();
+    assert!(app.saver_job.is_some());
+    app.physical_text_edits([]);
+    assert!(
+        app.saver_job.is_none() && !app.manual_attract_mode,
+        "a dead-key press is activity before it emits a character"
+    );
+    app.start_manual_attract_mode();
+    assert!(app.saver_job.is_some());
+    for c in "Second ".chars() {
+        app.physical_text_edits([TextEdit::Insert(c)]);
+    }
+    assert!(app.saver_job.is_none() && !app.manual_attract_mode);
+    app.poll_saver_job();
+    assert_eq!(app.screen, Screen::Find);
+    assert_eq!(app.filter, "Second ");
+    assert_eq!(app.here.len(), 1);
+    assert!(app.here[0].name.contains("Second"));
+    app.physical_text_edits([TextEdit::Backspace]);
+    assert_eq!(app.filter, "Second");
+    app.explore.active = true;
+    app.physical_text_edits([TextEdit::Backspace]);
+    assert_eq!(app.explore.query.title, "Secon");
+    app.explore.active = false;
+    app.open_name_keyboard(NamePurpose::HomeFolder, String::new());
+    for c in "Q p3/".chars() {
+        app.physical_text_edits([TextEdit::Insert(c)]);
+    }
+    assert_eq!(app.name_keyboard_draft, "Q p3");
+    app.message = Some("A modal owns input".into());
+    assert!(!app.keyboard_text_active());
+    app.message = None;
+    app.open_name_keyboard(
+        NamePurpose::AiQuickQuestion,
+        "a".repeat(guides::PROMPT_TEXT_LIMIT),
+    );
+    app.physical_text_edits([TextEdit::Insert('b')]);
+    assert_eq!(app.name_keyboard_draft.len(), guides::PROMPT_TEXT_LIMIT);
+    app.open_name_keyboard(NamePurpose::UnlockKiosk, String::new());
+    for c in "a1 2".chars() {
+        app.physical_text_edits([TextEdit::Insert(c)]);
+    }
+    assert_eq!(app.name_keyboard_draft, "12");
+    app.open_scraper_keyboard(ScraperField::Password);
+    app.scraper_keyboard_draft.clear();
+    for c in "Q p?".chars() {
+        app.physical_text_edits([TextEdit::Insert(c)]);
+    }
+    assert_eq!(
+        scraper_draft_display(ScraperField::Password, &app.scraper_keyboard_draft),
+        "****"
+    );
+    app.physical_text_edits([TextEdit::Backspace]);
+    assert_eq!(app.scraper_keyboard_draft, "Q p");
+    app.scraper_keyboard_draft = "a".repeat(256);
+    app.physical_text_edits([TextEdit::Insert('b')]);
+    assert_eq!(app.scraper_keyboard_draft.len(), 256);
+    let route = Rc::new(crate::input::KeyboardRoute::default());
+    let backspace = |value| crate::input::PendingInput::Keyboard {
+        route: Rc::clone(&route),
+        code: 14,
+        value,
+        may_type: true,
+        modifiers: crate::input::keyboard_text::Modifiers::default(),
+        node: Some(1),
+    };
+    app.open_name_keyboard(NamePurpose::HomeFolder, "First".into());
+    let first = app.physical_text_field();
+    assert!(first.is_some() && backspace(1).resolve_in(first).is_some());
+    assert!(backspace(2).resolve_in(app.physical_text_field()).is_some());
+    app.open_name_keyboard(NamePurpose::HomeFolder, "Second".into());
+    let second = app.physical_text_field();
+    assert_ne!(first, second);
+    assert!(backspace(2).resolve_in(second).is_none());
+    assert_eq!(app.name_keyboard_draft, "Second");
+    assert!(backspace(0).resolve_in(second).is_none());
+    assert!(backspace(1).resolve_in(second).is_some());
+    app.open_scraper_keyboard(ScraperField::Password);
+    assert!(backspace(2).resolve_in(app.physical_text_field()).is_none());
+
+    // A Quit press can be returned in the same frame as the kernel's notice
+    // that the release was lost. The following real Up navigates, not INI 2.
+    app.open_menu();
+    app.menu_list.select(1);
+    let mut surface =
+        crate::surface::MemorySurface::new(352, 240, crate::surface::PixelFormat::Xrgb8888);
+    let mut presenter = Presenter::new(surface.geometry(), PresentMode::Direct);
+    let mut active = true;
+    let outcome = app
+        .run(
+            &mut surface,
+            || {
+                let when = std::time::SystemTime::now();
+                let down = |code, action| {
+                    PendingInput::Navigation(crate::input::InputEdge {
+                        kind: InputKind::Navigation(KeyEdge::Down(action)),
+                        physical_button: None,
+                        controller: false,
+                        source_node: Some(1),
+                        key_code: code,
+                    })
+                };
+                (
+                    vec![
+                        (down(16, Action::Quit), when),
+                        (PendingInput::InputResync(Some(1)), when),
+                        (down(103, Action::Up), when),
+                    ],
+                    false,
+                )
+            },
+            &mut presenter,
+            || Ok(std::mem::take(&mut active)),
+        )
+        .unwrap();
+    assert!(matches!(outcome, Outcome::LauncherReplaced));
+    assert_eq!((app.screen, app.menu_list.selected()), (Screen::Menu, 0));
+    app.ui.hide().unwrap();
+}
+
 pub(super) fn run_ui_acceptance_flow(window: Rc<MinimalSoftwareWindow>) {
     let root = fixture_directory();
     std::fs::create_dir_all(root.join("games/NES")).unwrap();
@@ -14509,6 +15828,7 @@ pub(super) fn run_ui_acceptance_flow(window: Rc<MinimalSoftwareWindow>) {
     let gamelist_path = root.join("games/NES/gamelist.xml");
     let gamelist_xml = format!("<gameList><game><path>First Game.nes</path><desc><![CDATA[{complete_description}]]></desc></game><game><path>Second Game.nes</path><desc><![CDATA[{complete_description}]]></desc></game></gameList>");
     std::fs::write(&gamelist_path, &gamelist_xml).unwrap();
+    run_physical_text_flow(&root, window.clone());
     run_information_manual_scroll_flow(&root, window.clone());
     explore_acceptance_tests::run(&root, window.clone());
     home_acceptance_tests::run(&root, window.clone());
@@ -14524,6 +15844,9 @@ pub(super) fn run_ui_acceptance_flow(window: Rc<MinimalSoftwareWindow>) {
     run_misterzine_browser_flow(&root, window.clone());
     run_browse_bar_settings_flow(&root, window.clone());
     run_connection_indicators_flow(&root, window.clone());
+    run_about_address_layout(&root, window.clone());
+    run_guide_setup_flow(&root, window.clone());
+    run_discover_cancel_frame(&root, window.clone());
     run_title_strip_scrolling_flow(&root, window.clone());
     run_additional_systems_mgl_flow(&root, window.clone());
     run_start_folder_and_game_position_flow(&root, window.clone());
@@ -14532,6 +15855,7 @@ pub(super) fn run_ui_acceptance_flow(window: Rc<MinimalSoftwareWindow>) {
     folder_options_acceptance_tests::run(&root, window.clone());
     run_game_name_display_flow(&root, window.clone());
     run_mra_filename_display_flow(&root, window.clone());
+    web_acceptance_tests::arcade_rom_visibility(&root, window.clone());
     run_details_style_flow(&root, window.clone());
     run_handheld_category_flow(&root, window.clone());
     run_scripts_flow(&root, window.clone());

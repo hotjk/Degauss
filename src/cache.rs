@@ -163,6 +163,44 @@ impl Index {
 }
 
 impl SystemCache {
+    pub(crate) fn without_support_files(mut self, config: &crate::config::SystemConfig) -> Self {
+        if config.is_pasopia7() || config.is_ngage() {
+            let mut lost = BTreeMap::new();
+            for (key, folder) in &mut self.folders {
+                let before = folder.rows.len();
+                config.remove_cached_support_files(&mut folder.rows);
+                let count = before - folder.rows.len();
+                if count > 0 {
+                    folder.games = folder.games.saturating_sub(count);
+                    lost.insert(key.clone(), count);
+                }
+            }
+            // Update the affected ancestors' existing bottom-up counts, without a disk scan.
+            for _ in 0..self.folders.len() {
+                if lost.is_empty() {
+                    break;
+                }
+                let mut parents = BTreeMap::new();
+                for (key, folder) in &mut self.folders {
+                    let mut total = 0usize;
+                    for row in &mut folder.rows {
+                        if let Kind::Enter(place) = &row.kind {
+                            if let Some(n) = lost.get(&place.key()) {
+                                row.below = row.below.map(|v| v.saturating_sub(*n));
+                                total = total.saturating_add(*n);
+                            }
+                        }
+                    }
+                    if total > 0 {
+                        folder.games = folder.games.saturating_sub(total);
+                        parents.insert(key.clone(), total);
+                    }
+                }
+                lost = parents;
+            }
+        }
+        self
+    }
     pub fn get(&self, place: &Place) -> Option<&Folder> {
         self.folders.get(&place.key())
     }
@@ -272,11 +310,18 @@ pub fn load_system(dir: &Path, id: &str) -> Option<SystemCache> {
     load_system_checked(dir, id).ok().flatten()
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SYSTEM_CACHE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Read a system cache without reducing storage or current-format damage to
 /// an ordinary missing cache. Browsing retains the established optional
 /// wrapper above; background features use this form so their log keeps the
 /// failing layer visible.
 pub fn load_system_checked(dir: &Path, id: &str) -> Result<Option<SystemCache>> {
+    #[cfg(test)]
+    SYSTEM_CACHE_READS.set(SYSTEM_CACHE_READS.get() + 1);
     let path = system_path(dir, id);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
@@ -756,13 +801,17 @@ fn validate_encoded(kind: CacheKind, bytes: &[u8]) -> bool {
 /// many links to the same game; they must not turn one core into an arbitrary
 /// many-game match.
 fn build_core_game_map(cache: &SystemCache, cancelled: &AtomicBool) -> Option<CoreGameMap> {
-    build_core_game_map_observed(cache, cancelled, &mut |_| {})
+    build_core_game_map_observed(cache, cancelled, &mut |_| {}, None)
 }
 
 fn build_core_game_map_observed(
     cache: &SystemCache,
     cancelled: &AtomicBool,
     progress: &mut dyn FnMut(usize),
+    mut rom_check: Option<(
+        &mut crate::arcade_roms::Lookup,
+        &mut crate::arcade_roms::Missing,
+    )>,
 ) -> Option<CoreGameMap> {
     let mut by_identity = BTreeMap::<String, Vec<PathBuf>>::new();
     let mut checked = 0;
@@ -790,9 +839,16 @@ fn build_core_game_map_observed(
         if checked % 32 == 0 {
             progress(checked);
         }
-        let Ok(descriptor) =
-            crate::favorites::descriptor_reference(path, "Arcade core artwork mapping")
-        else {
+        let what = "Arcade core artwork mapping";
+        let Ok(text) = crate::favorites::read_mgl_text(path, what) else {
+            continue;
+        };
+        if let Some((lookup, missing)) = &mut rom_check {
+            if lookup.missing(path, &text) {
+                missing.insert(path.clone());
+            }
+        }
+        let Ok(descriptor) = crate::favorites::descriptor_reference_text(path, what, &text) else {
             continue;
         };
         let Some(stem) = descriptor
@@ -923,6 +979,7 @@ impl StagedCacheFile {
 /// cache yet. Dropping the value cleans only this transaction's staging files.
 #[derive(Debug)]
 pub struct PreparedCacheGroup {
+    directory: PathBuf,
     caches: Vec<StagedSystemCache>,
     /// CRC32 of each staged cache's bytes, in the order of `caches`: the
     /// marker the installed file will carry, known before it is installed.
@@ -1086,6 +1143,7 @@ impl PreparedCacheGroup {
     /// loss between renames: no filesystem provides one atomic rename for
     /// this group, and no restart-recovery journal is written here.
     pub fn install(mut self) -> Result<(Vec<StagedSystemCache>, Vec<String>)> {
+        let _search_guard = crate::explore::disk::before_source_write(&self.directory)?;
         let _core_game_writer = self
             .files
             .iter()
@@ -1336,6 +1394,7 @@ fn stage_transactional_with_tag_observed(
         ));
     }
     let mut prepared = PreparedCacheGroup {
+        directory: dir.to_path_buf(),
         caches,
         markers: Vec::new(),
         files: Vec::new(),
@@ -1394,15 +1453,35 @@ fn stage_transactional_with_tag_observed(
             ));
         }
     }
+    let mut missing = crate::arcade_roms::Missing::new();
     let arcade_map = prepared
         .caches
         .iter()
         .find(|cache| cache.id.eq_ignore_ascii_case("Arcade"))
-        .and_then(|cache| build_core_game_map_observed(&cache.cache, cancelled, arcade_progress));
+        .and_then(|cache| {
+            build_core_game_map_observed(
+                &cache.cache,
+                cancelled,
+                arcade_progress,
+                Some((
+                    &mut crate::arcade_roms::Lookup::new(Path::new("/media/fat")),
+                    &mut missing,
+                )),
+            )
+        });
     if cancelled.load(Ordering::Relaxed) {
         return Ok(None);
     }
     if let Some(map) = arcade_map {
+        let rom_bytes = postcard::to_stdvec(&missing)
+            .map_err(|error| DegaussError::unsupported("Arcade ROM check", error.to_string()))?;
+        prepared.stage_extra_file(
+            dir.join(crate::arcade_roms::FILE),
+            &rom_bytes,
+            "arcade-roms",
+            true,
+            |written| postcard::from_bytes::<crate::arcade_roms::Missing>(written).is_ok(),
+        )?;
         let bytes = postcard::to_stdvec(&map).map_err(|error| {
             DegaussError::unsupported("core game map", format!("writing the map: {error}"))
         })?;
@@ -1660,9 +1739,25 @@ pub fn load_pack_prepared_map(dir: &Path, id: &str) -> Result<Option<PackPrepare
     load_state_file(&artwork_pack_prepared_path(dir, id), decode_pack_prepared)
 }
 
+/// Attach an identity to the same bytes being decoded, without reopening the
+/// prepared map. Ordinary readers have no need to fingerprint their data.
+pub(crate) fn load_pack_prepared_map_with<T>(
+    dir: &Path,
+    id: &str,
+    identify: impl FnOnce(&[u8]) -> T,
+) -> Result<Option<(PackPreparedMap, T)>> {
+    load_state_file(&artwork_pack_prepared_path(dir, id), |bytes| {
+        Ok(decode_pack_prepared(bytes)?.map(|map| (map, identify(bytes))))
+    })
+}
+
 /// The decision file alone: a decline, or a refreshed signature, changes
 /// nothing about the prepared rows.
 pub fn save_pack_source_state(dir: &Path, id: &str, state: &PackSourceState) -> Result<()> {
+    let _guard = crate::explore::disk::before_source_write(dir)?;
+    write_pack_source_state(dir, id, state)
+}
+fn write_pack_source_state(dir: &Path, id: &str, state: &PackSourceState) -> Result<()> {
     write(
         &artwork_pack_source_path(dir, id),
         &encode_pack_source(state)?,
@@ -1678,11 +1773,12 @@ pub fn save_pack_state(
     state: &PackSourceState,
     prepared: &PackPreparedMap,
 ) -> Result<()> {
+    let _guard = crate::explore::disk::before_source_write(dir)?;
     write(
         &artwork_pack_prepared_path(dir, id),
         &encode_pack_prepared(prepared)?,
     )?;
-    save_pack_source_state(dir, id, state)
+    write_pack_source_state(dir, id, state)
 }
 
 /// Stage a manual match and its settings using the existing rollback group.
@@ -1695,6 +1791,7 @@ pub fn prepare_pack_match(
     settings: &crate::settings::Settings,
 ) -> Result<PreparedCacheGroup> {
     let mut staged = PreparedCacheGroup {
+        directory: dir.to_path_buf(),
         caches: Vec::new(),
         markers: Vec::new(),
         files: Vec::new(),
@@ -2023,6 +2120,55 @@ mod tests {
             below,
             details: Default::default(),
         }
+    }
+
+    #[test]
+    fn rebuilding_arcade_rechecks_archives_without_removing_indexed_games() {
+        let root = temp("arcade-zip-rebuild");
+        let arcade = root.join("_Arcade");
+        std::fs::create_dir_all(arcade.join("mame")).unwrap();
+        let game = arcade.join("A game.mra");
+        let zip = arcade.join("mame/degauss-cache-rebuild-fixture.zip");
+        std::fs::write(&game, r#"<misterromdescription><rom zip="degauss-cache-rebuild-fixture.zip"><part name="rom.bin"/></rom></misterromdescription>"#).unwrap();
+        let mut config = system(&arcade);
+        config.extensions = vec!["mra".into()];
+        let cache = build_system(&Library::open(&config).unwrap());
+        for kind in [CacheKind::Gamelist, CacheKind::ArtworkPack] {
+            let store = root.join(format!("index-{kind:?}"));
+            let rebuild =
+                || save_system_with_index(&store, kind, "Arcade", &cache, &Index::new()).unwrap();
+            rebuild();
+            assert_eq!(
+                crate::arcade_roms::read(&store).unwrap().unwrap(),
+                [game.clone()].into()
+            );
+            std::fs::write(&zip, b"").unwrap();
+            let cancelled = AtomicBool::new(true);
+            let staged = StagedSystemCache {
+                id: "Arcade".into(),
+                cache: cache.clone(),
+                fingerprints: Default::default(),
+                fingerprints_complete: false,
+            };
+            assert!(stage_transactional(&store, kind, vec![staged], &cancelled)
+                .unwrap()
+                .is_none());
+            assert!(crate::arcade_roms::read(&store)
+                .unwrap()
+                .unwrap()
+                .contains(&game));
+            rebuild();
+            assert!(crate::arcade_roms::read(&store)
+                .unwrap()
+                .unwrap()
+                .is_empty());
+            assert_eq!(cache.get(&Place::Dir(arcade.clone())).unwrap().games, 1);
+            assert!(path_for_kind(&store, kind, "Arcade").is_file());
+            std::fs::remove_file(&zip).unwrap();
+            std::fs::write(store.join(crate::arcade_roms::FILE), [0xff]).unwrap();
+            assert!(crate::arcade_roms::read(&store).is_err());
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn roots_cache(rows: Vec<Row>) -> SystemCache {

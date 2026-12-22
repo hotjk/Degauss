@@ -268,6 +268,9 @@ pub struct FolderPreferences {
     pub folders_last: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game_name_display: Option<GameNameDisplay>,
+    /// Image filename in Degauss's existing logos directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
 }
 
 impl FolderPreferences {
@@ -275,6 +278,7 @@ impl FolderPreferences {
         self.screen_rotation.is_none()
             && self.folders_last.is_none()
             && self.game_name_display.is_none()
+            && self.image.is_none()
     }
 }
 
@@ -396,6 +400,9 @@ pub struct Settings {
     /// Off retains the faster image sampling used before v0.9.0.
     #[serde(default)]
     pub crt_smoothing: Option<bool>,
+    /// Area filtering outside low-line modes is opt-in.
+    #[serde(default)]
+    pub hdmi_smoothing: Option<bool>,
     /// Legacy boolean used by the first scanline test build. A named mask
     /// supersedes it; false or absent means Off.
     #[serde(default)]
@@ -425,6 +432,8 @@ pub struct Settings {
     /// Absent keeps the existing metadata-based Arcade names.
     #[serde(default)]
     pub use_mra_filenames: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hide_missing_arcade_roms: Option<bool>,
     /// Whether folder rows receive Degauss's outer `[ name ]` marker.
     /// Absent preserves the marker used by earlier releases.
     #[serde(default)]
@@ -437,6 +446,9 @@ pub struct Settings {
     /// game titles and metadata retain their existing scrolling behaviour.
     #[serde(default)]
     pub scroll_title_strip: Option<bool>,
+    /// Automatic sideways text pace, from 1 to 5. Absent means 3 (Normal).
+    #[serde(default)]
+    pub text_scroll_speed: Option<u8>,
     pub present: Option<String>,
     /// Optional full-interface quarter turn. Absent preserves the landscape
     /// orientation used by every release before TATE support.
@@ -465,6 +477,8 @@ pub struct Settings {
     pub show_scripts: Option<bool>,
     #[serde(default)]
     pub show_explore: Option<bool>,
+    pub ai_enabled: Option<bool>,
+    pub ai_provider: Option<crate::ai_guides::Provider>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub collections: BTreeMap<String, crate::explore::Collection>,
     #[serde(default)]
@@ -504,6 +518,9 @@ pub struct Settings {
     /// Missing systems and games inherit the per-system Launch Core setting.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_launch_cores: BTreeMap<String, BTreeMap<String, String>>,
+    /// Explicit versions for individual games; absent entries inherit Core Version.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub game_core_versions: BTreeMap<String, BTreeMap<String, String>>,
     /// Manual Artwork Pack index names, keyed by owning system and logical
     /// game launch. Empty on existing installations; ignored by Gamelist.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -528,6 +545,8 @@ pub struct Settings {
     /// Allow launching the pictured game and moving between systems in the
     /// screensaver. Absent is off, preserving the wake-on-any-button behavior.
     pub attract_mode: Option<bool>,
+    /// Hide only the two artwork overlays during active Attract Mode.
+    pub attract_cover_only: Option<bool>,
     /// Show an immediate Attract Mode launcher in the general menu.
     /// Absent is off, independently of automatic screensaver settings.
     #[serde(default)]
@@ -1470,6 +1489,10 @@ mod tests {
         let old: Settings =
             toml::from_str(include_str!("../tests/fixtures/v0.2.0-settings.toml")).unwrap();
         assert!(old.game_launch_cores.is_empty());
+        assert!(old.game_core_versions.is_empty());
+        assert!(!toml::to_string(&old)
+            .unwrap()
+            .contains("game_core_versions"));
         assert!(!toml::to_string(&Settings::default())
             .unwrap()
             .contains("game_launch_cores"));

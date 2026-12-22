@@ -43,12 +43,15 @@ use crate::font::{Font, TextSize};
 use crate::game_filter::{
     Choice as GameFilterChoice, Field as GameFilterField, Filters as GameFilters,
 };
+use crate::input::keyboard_text::{self, Edit as TextEdit};
 use crate::input::{
-    Action, ControllerMapping, DuplicateGuard, IniChord, IniChordResult, InputReader, KeyEdge,
-    RepeatConfig, Repeater, SPEED_START, SPEED_STEPS,
+    Action, ControllerMapping, DuplicateGuard, IniChord, IniChordResult, InputKind, KeyEdge,
+    PendingInput, RepeatConfig, Repeater, SPEED_START, SPEED_STEPS,
 };
 use crate::list_state::ListState;
 include!("explore_app.rs");
+include!("ai_app.rs");
+include!("catalogue_app.rs");
 include!("home_app.rs");
 include!("custom_view_app.rs");
 include!("folder_options_app.rs");
@@ -75,7 +78,9 @@ use crate::systems::{is_favorites, CoreCatalogue, CoreEntry, FoundSystem, System
 mod ui_acceptance_tests;
 use crate::theme::{Theme, ThemeSet};
 use crate::theme_editor::{EditorEffect, EditorMode, ThemeEditor, EDITOR_ROWS, NAME_COLUMNS};
-use crate::{DegaussWindow, DetailLine, Row};
+use crate::{DegaussWindow, DetailLine, Row, TextScrollTiming};
+#[cfg(test)]
+pub(crate) use ui_acceptance_tests::text_scroll_acceptance_tests::TextScrollTestClock;
 
 const HANDHELD_CATEGORY: &str = "Handheld";
 const LAST_PLAYED_CATEGORY: &str = "Last Played";
@@ -152,6 +157,22 @@ pub enum Screen {
 }
 
 impl Screen {
+    fn has_plain_help(self) -> bool {
+        matches!(
+            self,
+            Screen::OptionsRoot
+                | Screen::Options
+                | Screen::Advanced
+                | Screen::Context
+                | Screen::LaunchCore
+                | Screen::Scripts
+                | Screen::Scraper
+                | Screen::GameDataSource
+                | Screen::ArtworkPackType
+                | Screen::ArtworkPackLocation
+        )
+    }
+
     /// What the interface layer draws: 0 browse, 1 a plain list, 2 the
     /// wordmark.
     fn ui_index(self) -> i32 {
@@ -315,6 +336,8 @@ enum OptionOperation {
     None,
     WebAccess(OptionId),
     OpenControllers,
+    OpenAiSettings,
+    CheckCatalogue,
     Adjust(isize),
     OpenThemeEditor,
     OpenCustomViews,
@@ -344,6 +367,14 @@ fn option_operation(option: OptionId, input: OptionInput) -> OptionOperation {
         OptionId::Controllers => match input {
             OptionInput::Activate => OptionOperation::OpenControllers,
             OptionInput::Previous | OptionInput::Next => OptionOperation::None,
+        },
+        OptionId::AiGuides => match input {
+            OptionInput::Activate => OptionOperation::OpenAiSettings,
+            _ => OptionOperation::None,
+        },
+        OptionId::CatalogueUpdate => match input {
+            OptionInput::Activate => OptionOperation::CheckCatalogue,
+            _ => OptionOperation::None,
         },
         OptionId::CustomViews => match input {
             OptionInput::Activate => OptionOperation::OpenCustomViews,
@@ -390,6 +421,7 @@ fn option_operation(option: OptionId, input: OptionInput) -> OptionOperation {
         | OptionId::Font
         | OptionId::ShowArt
         | OptionId::CrtSmoothing
+        | OptionId::HdmiSmoothing
         | OptionId::VideoPreset
         | OptionId::ArtworkScale
         | OptionId::DetailsStyle
@@ -398,8 +430,10 @@ fn option_operation(option: OptionId, input: OptionInput) -> OptionOperation {
         | OptionId::FolderBrackets
         | OptionId::ShowGamePosition
         | OptionId::ScrollTitleStrip
+        | OptionId::TextScrollSpeed
         | OptionId::ShowHidden
         | OptionId::ShowEmpty
+        | OptionId::HideMissingArcadeRoms
         | OptionId::ShowOther
         | OptionId::ShowUtility
         | OptionId::ShowCores
@@ -431,6 +465,7 @@ fn option_operation(option: OptionId, input: OptionInput) -> OptionOperation {
         | OptionId::ShiftY
         | OptionId::Screensaver
         | OptionId::AttractMode
+        | OptionId::AttractCoverOnly
         | OptionId::AttractModeMenu
         | OptionId::ScreensaverSpeed => OptionOperation::Adjust(input.delta()),
     }
@@ -1207,16 +1242,17 @@ const SAVER_ATTRACT_WANTED: usize = SAVER_POOL_MAX * 2;
 const SAVER_CHOICES: [u64; 5] = [0, 60, 120, 300, 600];
 
 const MARQUEE_WAIT_MS: u64 = 250;
+// Travel duration scales, not speed multipliers: the longer the time, the slower the text.
+const TEXT_SCROLL_PACES: [(f32, &str); 5] = [
+    (2.0, "Very Slow"),
+    (1.5, "Slow"),
+    (1.0, "Normal"),
+    (0.75, "Fast"),
+    (0.5, "Very Fast"),
+];
+const NORMAL_TEXT_SCROLL_SPEED: u8 = 3;
 const INFORMATION_SCROLL_WAIT: Duration = Duration::from_secs(3);
 const INFORMATION_SCROLL_STEP: Duration = Duration::from_millis(125);
-
-/// The longest the lines under the picture are given to walk their width.
-/// They travel at half a title's pace, so they need their own clock: on
-/// the title's they would be cut off half way and snap back.
-const DETAIL_TRAVEL_MS: u64 = 8000;
-/// The longest a title is given to walk its width, and so the period its
-/// clock runs at.
-const MARQUEE_TRAVEL_MS: u64 = 1400;
 
 /// What the contextual menu offers for the folder on screen.
 ///
@@ -1301,6 +1337,8 @@ const SCRAPE_FOLDER: &str = "Scrape This Folder";
 const SCRAPE_GAME: &str = "Scrape This Game";
 const GAME_DATA_SOURCE: &str = "Game Data Source";
 const GAME_LAUNCH_CORE: &str = "Launch Core";
+// Separate action identity from the system-level row with the same visible label.
+const GAME_CORE_VERSION: &str = "Game Core Version";
 const SYSTEM_LAUNCH_CORE: &str = "System Launch Core";
 const CORE_VERSION: &str = "Core Version";
 const USE_DEFAULT_CORE_VERSION: &str = "Use Default Core Version";
@@ -1966,7 +2004,7 @@ impl ScraperTerminal {
     }
 }
 
-/// Choose a fixed picture for the category or system under the cursor.
+/// Choose a fixed picture for the category, system or folder under the cursor.
 const CHANGE_CATEGORY_IMAGE: &str = "Change Image";
 
 /// Remove only the copy managed by the picker, revealing the ordinary
@@ -1976,35 +2014,66 @@ const CLEAR_CATEGORY_IMAGE: &str = "Clear Custom Image";
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ImageTarget {
     Category(String),
-    System { id: String, name: String },
+    System {
+        id: String,
+        name: String,
+    },
+    Folder {
+        system: String,
+        place: String,
+        name: String,
+    },
 }
 
 impl ImageTarget {
     fn label(&self) -> &str {
         match self {
-            Self::Category(name) | Self::System { name, .. } => name,
+            Self::Category(name) | Self::System { name, .. } | Self::Folder { name, .. } => name,
         }
     }
 
-    fn has_override(&self, logo_dir: &Path) -> bool {
+    fn has_override(&self, logo_dir: Option<&Path>, settings: &Settings) -> bool {
         match self {
-            Self::Category(name) => crate::category_images::has_override(logo_dir, name),
-            Self::System { id, .. } => crate::category_images::has_system_override(logo_dir, id),
+            Self::Category(name) => logo_dir
+                .is_some_and(|directory| crate::category_images::has_override(directory, name)),
+            Self::System { id, .. } => logo_dir.is_some_and(|directory| {
+                crate::category_images::has_system_override(directory, id)
+            }),
+            Self::Folder { system, place, .. } => settings
+                .folder_preferences
+                .get(system)
+                .and_then(|places| places.get(place))
+                .is_some_and(|preferences| preferences.image.is_some()),
         }
     }
 
-    fn install(&self, logo_dir: &Path, source: &Path) -> Result<PathBuf> {
-        match self {
-            Self::Category(name) => crate::category_images::install(logo_dir, name, source),
-            Self::System { id, .. } => crate::category_images::install_system(logo_dir, id, source),
+    fn change(&self, app: &mut App, source: Option<&Path>) -> Result<SaveOutcome> {
+        if let Self::Folder { system, place, .. } = self {
+            return app.set_folder_image(system, place, source);
         }
-    }
-
-    fn clear(&self, logo_dir: &Path) -> Result<bool> {
+        let logo_dir = app.logo_dir.as_deref().ok_or_else(|| {
+            DegaussError::unsupported("custom image", "the logos folder is unavailable")
+        })?;
         match self {
-            Self::Category(name) => crate::category_images::clear(logo_dir, name),
-            Self::System { id, .. } => crate::category_images::clear_system(logo_dir, id),
+            Self::Category(name) => match source {
+                Some(path) => {
+                    crate::category_images::install(logo_dir, name, path)?;
+                }
+                None => {
+                    crate::category_images::clear(logo_dir, name)?;
+                }
+            },
+            Self::System { id, .. } => match source {
+                Some(path) => {
+                    crate::category_images::install_system(logo_dir, id, path)?;
+                }
+                None => {
+                    crate::category_images::clear_system(logo_dir, id)?;
+                }
+            },
+            Self::Folder { .. } => unreachable!("folder preferences are saved separately"),
         }
+        Ok(SaveOutcome::Durable)
     }
 }
 
@@ -2096,6 +2165,7 @@ struct ContextActions {
     image_override: Option<bool>,
     game_data_source: bool,
     game_launch_core: bool,
+    game_core_version: bool,
     artwork_pack_match: bool,
     launch_core: bool,
     core_version: bool,
@@ -2117,6 +2187,7 @@ struct GameLaunchCoreTarget {
 enum LaunchCoreTarget {
     System(String),
     Game(GameLaunchCoreTarget),
+    GameVersion(GameLaunchCoreTarget),
 }
 
 impl LaunchCoreTarget {
@@ -2124,6 +2195,7 @@ impl LaunchCoreTarget {
         match self {
             Self::System(_) => SYSTEM_LAUNCH_CORE,
             Self::Game(_) => GAME_LAUNCH_CORE,
+            Self::GameVersion(_) => GAME_CORE_VERSION,
         }
     }
 }
@@ -2136,6 +2208,7 @@ impl Default for ContextActions {
             image_override: None,
             game_data_source: false,
             game_launch_core: false,
+            game_core_version: false,
             artwork_pack_match: false,
             launch_core: false,
             core_version: false,
@@ -2189,6 +2262,7 @@ impl ContextPage {
                 GAME_INFORMATION
                     | FOCUS_INFORMATION
                     | GAME_LAUNCH_CORE
+                    | GAME_CORE_VERSION
                     | ARTWORK_PACK_MATCH
                     | RANDOM
                     | RANDOM_FAVORITE
@@ -2267,6 +2341,7 @@ fn context_help(action: &str) -> &'static str {
         SCRAPE_FOLDER => "Open scraping settings for this folder and its contents.",
         SCRAPE_GAME => "Scrape the selected game or search manually for a different match.",
         GAME_LAUNCH_CORE => "Choose a compatible core for this game only.",
+        GAME_CORE_VERSION => "Choose a core version for this game only, or follow its system.",
         SYSTEM_LAUNCH_CORE => "Choose among the compatible core families declared for this system.",
         CORE_VERSION => "Choose an installed core version for this system, or use Default.",
         USE_DEFAULT_CORE_VERSION => {
@@ -2277,7 +2352,7 @@ fn context_help(action: &str) -> &'static str {
         REBUILD_CORES => "Refresh only the installed-core catalogue from MiSTer's menu folders.",
         REFRESH_MISTERZINE => "Read the configured Downloader databases now.",
         ABOUT_MISTERZINE => "Read how Core Updates uses this MiSTer's Downloader settings.",
-        CHANGE_CATEGORY_IMAGE => "Choose the image shown for the selected category or system.",
+        CHANGE_CATEGORY_IMAGE => "Choose the image shown for the selected category, system or folder.",
         CLEAR_CATEGORY_IMAGE => {
             "Remove this custom image after confirmation and restore the default image."
         }
@@ -2328,13 +2403,20 @@ fn context_entries(
 ) -> Vec<String> {
     let mut groups: Vec<Vec<String>> = Vec::new();
 
-    if favorite.is_some() || actions.game_launch_core || actions.artwork_pack_match {
+    if favorite.is_some()
+        || actions.game_launch_core
+        || actions.game_core_version
+        || actions.artwork_pack_match
+    {
         let mut game = Vec::new();
         if favorite.is_some() {
             game.push(GAME_INFORMATION.to_string());
         }
         if actions.game_launch_core {
             game.push(GAME_LAUNCH_CORE.to_string());
+        }
+        if actions.game_core_version {
+            game.push(GAME_CORE_VERSION.to_string());
         }
         if actions.artwork_pack_match {
             game.push(ARTWORK_PACK_MATCH.to_string());
@@ -3037,6 +3119,10 @@ enum FindMode {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum NamePurpose {
+    AiKey,
+    AiPromptName,
+    AiPromptText,
+    AiQuickQuestion,
     WebPassword,
     WebPort,
     UnlockKiosk,
@@ -3191,16 +3277,27 @@ fn browse_row_favorite(layout: Layout, favorite: bool, favorites_container: bool
     favorite || (favorites_container && matches!(layout, Layout::MultiList | Layout::Gallery))
 }
 
-/// The path inside a row's written-down name.
-///
-/// The name carries what kind of thing it is, because a folder and a game
-/// at the same path are different things.
+/// Files and directories are literal paths; the existing AmigaVision key
+/// represents an installation and title together for Home availability.
 fn key_path(key: &str) -> Option<PathBuf> {
-    let (kind, rest) = key.split_once(':')?;
+    let (kind, value) = key.split_once(':')?;
     match kind {
-        "d" | "a" | "f" => Some(PathBuf::from(rest.split('|').next().unwrap_or(rest))),
+        "d" | "f" => Some(PathBuf::from(value)),
+        "a" => Some(PathBuf::from(
+            value.split_once('|').map_or(value, |(install, _)| install),
+        )),
         _ => None,
     }
+}
+
+/// Keep the existing count scope: files, directories, archives and AmigaVision titles.
+fn hidden_count_owners<'a>(
+    systems: &'a [FoundSystem],
+    key: &'a str,
+) -> impl Iterator<Item = String> + 'a {
+    browse::hidden_key_paths(key)
+        .filter(move |_| !key.starts_with("l:"))
+        .filter_map(|path| owner_of_path(systems, path))
 }
 
 /// What a row launches, under the name that thing is known by.
@@ -4020,6 +4117,14 @@ fn low_line_output(width: u32, height: u32) -> bool {
     width.min(height) <= 288 && width.max(height) <= 720
 }
 
+fn smooth_images(settings: &Settings, width: u32, height: u32) -> bool {
+    if low_line_output(width, height) {
+        settings.crt_smoothing.unwrap_or(true)
+    } else {
+        settings.hdmi_smoothing.unwrap_or(false)
+    }
+}
+
 fn update_crt_wordmarks(
     ui: &DegaussWindow,
     width: u32,
@@ -4093,6 +4198,8 @@ impl CoreUpdateGames {
 }
 
 pub struct App {
+    catalogue_update: CatalogueBrowser,
+    ai: AiBrowser,
     web: WebAccess,
     controllers: ControllerBrowser,
     kiosk_locked: bool,
@@ -4342,6 +4449,9 @@ pub struct App {
     find_list: ListState,
     name_keyboard_page: NamePage,
     name_keyboard_draft: String,
+    physical_composer: keyboard_text::Composer,
+    physical_text_generation: u64,
+    physical_text_screen: Option<Screen>,
     name_keyboard_list: ListState,
     name_keyboard_purpose: NamePurpose,
     /// Which systems have nothing to play in them, once the card has been
@@ -4386,6 +4496,7 @@ pub struct App {
     folders_last: bool,
     /// Where the written-down copy of the card lives.
     cache_dir: PathBuf,
+    enabling_arcade_rom_filter: bool,
     /// What is known about every system, read once at startup.
     index: Option<crate::cache::Index>,
     /// Installed direct core launchers from the same shallow menu walk used
@@ -4466,6 +4577,8 @@ pub struct App {
     /// The same for the lines under the picture, which travel at half the
     /// pace and would be cut off half way on the title's clock.
     detail_marquee: Rc<slint::Timer>,
+    /// Vertical help keeps its original timing regardless of the horizontal pace.
+    plain_help_marquee: Rc<slint::Timer>,
     information_scroll_next_at: std::cell::Cell<Instant>,
     information_scroll_manual: bool,
     art_pending: bool,
@@ -4575,6 +4688,7 @@ pub struct App {
 /// Everything read from disk before the interface exists: what the user
 /// configured, what they have changed since, and what is on the card.
 pub struct Loaded {
+    pub catalogue_location: Option<crate::catalogue_update::Location>,
     pub config: Config,
     pub settings: Settings,
     pub settings_path: PathBuf,
@@ -4636,7 +4750,15 @@ impl App {
             Ok(history) => (history, None),
             Err(error) => (crate::history::History::default(), Some(error.to_string())),
         };
+        match crate::history::Played::seed(&history_path, &last_played) {
+            Ok(crate::settings::SaveOutcome::Durable) => {}
+            Ok(crate::settings::SaveOutcome::InstalledWithWarning(error)) => {
+                crate::note(&format!("played games seeded with warning: {error}"))
+            }
+            Err(error) => crate::note(&format!("played games not seeded: {error}")),
+        }
         let Loaded {
+            catalogue_location,
             config,
             mut settings,
             settings_path,
@@ -4814,16 +4936,15 @@ impl App {
             .ceil()
             .max(1.0) as u32;
         let gallery_capacity = config.app.art_cache.max(gallery_geometry.visible).max(8);
-        let gallery_covers =
-            if settings.crt_smoothing.unwrap_or(true) && low_line_output(width, height) {
-                CoverCache::new_area(
-                    gallery_image_box(gallery_geometry),
-                    gallery_capacity,
-                    ground,
-                )
-            } else {
-                CoverCache::new(gallery_edge, gallery_capacity, ground)
-            };
+        let gallery_covers = if smooth_images(&settings, width, height) {
+            CoverCache::new_area(
+                gallery_image_box(gallery_geometry),
+                gallery_capacity,
+                ground,
+            )
+        } else {
+            CoverCache::new(gallery_edge, gallery_capacity, ground)
+        };
         let saver_covers = CoverCache::new_area(saver_image_box(height), SAVER_POOL_MAX, [0, 0, 0]);
 
         let system_count = systems.len();
@@ -4853,6 +4974,11 @@ impl App {
             web: WebAccess::default(),
             kiosk_locked,
             explore: ExploreBrowser::default(),
+            ai: AiBrowser::default(),
+            catalogue_update: CatalogueBrowser {
+                location: catalogue_location,
+                ..Default::default()
+            },
             speed: settings
                 .speed_step
                 .unwrap_or(SPEED_START)
@@ -4884,6 +5010,9 @@ impl App {
             find_list: ListState::new(FIND_CELLS.chars().count(), FIND_CELLS.chars().count()),
             name_keyboard_page: NamePage::Lower,
             name_keyboard_draft: String::new(),
+            physical_composer: keyboard_text::Composer::default(),
+            physical_text_generation: 0,
+            physical_text_screen: None,
             name_keyboard_list: ListState::new(
                 name_keyboard::keys(NamePage::Lower, false).len(),
                 name_keyboard::keys(NamePage::Lower, false).len(),
@@ -4909,6 +5038,7 @@ impl App {
             corrected_counts: HashMap::new(),
             total_games: 0,
             cache_dir,
+            enabling_arcade_rom_filter: false,
             index: None,
             core_catalogue,
             core_category: None,
@@ -5087,6 +5217,7 @@ impl App {
             selection_revision: 0,
             marquee: Rc::new(slint::Timer::default()),
             detail_marquee: Rc::new(slint::Timer::default()),
+            plain_help_marquee: Rc::new(slint::Timer::default()),
             information_scroll_next_at: std::cell::Cell::new(
                 Instant::now() + INFORMATION_SCROLL_WAIT,
             ),
@@ -5153,7 +5284,7 @@ impl App {
             dirty: true,
         };
         app.all_systems = std::mem::take(&mut app.systems);
-        app.rebuild_system_list();
+        app.apply_text_scroll_speed();
         app.ui.set_about_version(SharedString::from(format!(
             "version {}",
             env!("CARGO_PKG_VERSION")
@@ -5172,6 +5303,9 @@ impl App {
             app.startup_problems = app.message.clone();
         }
         if app.network_plan.is_some() {
+            // The mount-wait screen can appear before the library is ready.
+            // Ordinary startup builds Home once, with its final counts and artwork.
+            app.rebuild_system_list();
             app.start_network_startup(false);
         } else {
             app.finish_startup_library(false);
@@ -5464,19 +5598,7 @@ impl App {
                 geometry.art_width *= style.art_factor();
             }
         }
-        let help_height = if matches!(
-            self.screen,
-            Screen::OptionsRoot
-                | Screen::Options
-                | Screen::Advanced
-                | Screen::Context
-                | Screen::LaunchCore
-                | Screen::Scripts
-                | Screen::Scraper
-                | Screen::GameDataSource
-                | Screen::ArtworkPackType
-                | Screen::ArtworkPackLocation
-        ) {
+        let help_height = if self.screen.has_plain_help() {
             self.font.quantise(geometry.small_font) * 4.2 + geometry.pad * 1.5
         } else {
             0.0
@@ -5495,7 +5617,11 @@ impl App {
         {
             geometry.visible = ((geometry.visible as f32 * 0.55).floor() as usize).max(1);
         }
+        let help_was_visible = self.ui.get_plain_help_height() > 0.0;
         self.ui.set_plain_help_height(help_height);
+        if help_was_visible != (help_height > 0.0) {
+            self.restart_plain_help_marquee();
+        }
         self.apply_custom_geometry(&mut geometry);
         self.geometry = geometry;
         update_crt_wordmarks(
@@ -5503,10 +5629,14 @@ impl App {
             self.width,
             self.height,
             geometry,
-            self.crt_smoothing(),
+            self.image_smoothing(),
         );
+        if self.covers.area_box().is_some() != self.smooth_source_images() {
+            self.covers = self.fresh_cover_cache();
+            self.group_covers = self.fresh_group_cover_cache();
+        }
         let (gallery_edge, gallery_box, gallery_capacity, _) = self.gallery_cache_spec();
-        let expected_gallery_box = self.crt_smoothing().then_some(gallery_box);
+        let expected_gallery_box = self.image_smoothing().then_some(gallery_box);
         let expected_gallery_edge = expected_gallery_box
             .map(|box_size| box_size.width.max(box_size.height))
             .unwrap_or(gallery_edge);
@@ -5639,7 +5769,11 @@ impl App {
         {
             "B Searches the Pack"
         } else if self.screen == Screen::NameKeyboard && self.name_keyboard_controls() {
-            "Select Save or Cancel"
+            if self.name_keyboard_purpose == NamePurpose::AiQuickQuestion {
+                "Select Send or Cancel"
+            } else {
+                "Select Save or Cancel"
+            }
         } else if self.screen == Screen::NameKeyboard {
             "B Uses This Name"
         } else if self.screen == Screen::Find && self.find_mode == FindMode::Search {
@@ -6042,7 +6176,7 @@ impl App {
                 .catalogue
                 .as_ref()
                 .filter(|_| self.explore.active)
-                .and_then(|catalogue| catalogue.providers.get(&id))
+                .and_then(|catalogue| catalogue.provider(&id))
                 .or_else(|| self.artwork_provider_cache.get(&id))
                 .cloned()
                 .or_else(|| {
@@ -6406,6 +6540,7 @@ impl App {
             };
         self.restart_marquee();
         self.restart_detail_marquee();
+        self.restart_plain_help_marquee();
         self.dirty = true;
     }
 
@@ -6570,6 +6705,14 @@ impl App {
             }
         }
         self.dirty = true;
+    }
+
+    fn cancel_pending_saver_on_input(&mut self) {
+        if let Some(job) = self.saver_job.take() {
+            job.cancel();
+            self.saver_attract_candidates = None;
+            self.manual_attract_mode = false;
+        }
     }
 
     fn leave_screensaver(&mut self) {
@@ -6742,7 +6885,7 @@ impl App {
                     self.saver_offset = 0.0;
                 }
                 self.take_from_queue();
-                if kind == SaverLoadKind::Initial {
+                if kind == SaverLoadKind::Initial && self.screen != Screen::Screensaver {
                     self.saver_return = self.screen;
                     self.screen = Screen::Screensaver;
                     self.apply_geometry();
@@ -6892,6 +7035,7 @@ impl App {
                 Some(cache) => {
                     for folder in cache.folders.values() {
                         let mut rows = folder.rows.clone();
+                        config.remove_cached_support_files(&mut rows);
                         if let Some(provider) = provider.as_ref() {
                             provider.apply_prepared(&mut rows);
                         }
@@ -6964,66 +7108,82 @@ impl App {
         }
     }
 
-    /// Send the selected title back to its start and begin its wait again.
-    ///
-    /// Restarted on every move, so a title only walks once the list has been
-    /// left alone on it. Scrolling past a hundred rows never starts one.
-    fn restart_marquee(&mut self) {
-        self.ui.set_marquee_end(false);
-        self.marquee.stop();
+    fn text_scroll_speed_index(&self) -> usize {
+        usize::from(
+            self.settings
+                .text_scroll_speed
+                .unwrap_or(NORMAL_TEXT_SCROLL_SPEED),
+        )
+        .clamp(1, TEXT_SCROLL_PACES.len())
+            - 1
+    }
+
+    fn apply_text_scroll_speed(&self) {
+        self.ui
+            .global::<TextScrollTiming>()
+            .set_duration_scale(TEXT_SCROLL_PACES[self.text_scroll_speed_index()].0);
+    }
+
+    /// Reset to the start when the selection changes. The first movement
+    /// waits only for the pause; reversals allow the full travel plus a pause.
+    fn start_marquee(
+        &self,
+        timer: &Rc<slint::Timer>,
+        travel_ms: i64,
+        at_end: fn(&DegaussWindow) -> bool,
+        set_end: fn(&DegaussWindow, bool),
+    ) {
+        set_end(&self.ui, false);
+        timer.stop();
         let ui = self.ui.as_weak();
-        let timer = Rc::clone(&self.marquee);
-        // The wait first, on its own. Starting a repeating timer here and
-        // waiting for its first tick made the title sit still for the whole
-        // period, wait plus travel together, before it moved at all.
-        self.marquee.start(
-            slint::TimerMode::SingleShot,
-            Duration::from_millis(MARQUEE_WAIT_MS),
-            move || {
-                if let Some(ui) = ui.upgrade() {
-                    ui.set_marquee_end(true);
+        let weak_timer = Rc::downgrade(timer);
+        let wait = Duration::from_millis(MARQUEE_WAIT_MS);
+        let cycle = wait + Duration::from_millis(travel_ms as u64);
+        timer.start(slint::TimerMode::SingleShot, wait, move || {
+            let (Some(window), Some(timer)) = (ui.upgrade(), weak_timer.upgrade()) else {
+                return;
+            };
+            set_end(&window, true);
+            let ui = ui.clone();
+            timer.start(slint::TimerMode::Repeated, cycle, move || {
+                if let Some(window) = ui.upgrade() {
+                    set_end(&window, !at_end(&window));
                 }
-                // From here it turns round at each end, waiting the same
-                // moment at each before setting off again.
-                let ui = ui.clone();
-                timer.start(
-                    slint::TimerMode::Repeated,
-                    Duration::from_millis(MARQUEE_WAIT_MS + MARQUEE_TRAVEL_MS),
-                    move || {
-                        if let Some(ui) = ui.upgrade() {
-                            ui.set_marquee_end(!ui.get_marquee_end());
-                        }
-                    },
-                );
-            },
+            });
+        });
+    }
+
+    fn restart_marquee(&self) {
+        self.start_marquee(
+            &self.marquee,
+            self.ui.global::<TextScrollTiming>().get_title_travel(),
+            DegaussWindow::get_marquee_end,
+            DegaussWindow::set_marquee_end,
         );
     }
 
     /// The same again for the lines under the picture, on their own clock.
-    fn restart_detail_marquee(&mut self) {
-        self.ui.set_detail_end(false);
-        self.detail_marquee.stop();
-        let ui = self.ui.as_weak();
-        let timer = Rc::clone(&self.detail_marquee);
-        self.detail_marquee.start(
-            slint::TimerMode::SingleShot,
-            Duration::from_millis(MARQUEE_WAIT_MS),
-            move || {
-                if let Some(ui) = ui.upgrade() {
-                    ui.set_detail_end(true);
-                }
-                let ui = ui.clone();
-                timer.start(
-                    slint::TimerMode::Repeated,
-                    Duration::from_millis(MARQUEE_WAIT_MS + DETAIL_TRAVEL_MS),
-                    move || {
-                        if let Some(ui) = ui.upgrade() {
-                            ui.set_detail_end(!ui.get_detail_end());
-                        }
-                    },
-                );
-            },
+    fn restart_detail_marquee(&self) {
+        self.start_marquee(
+            &self.detail_marquee,
+            self.ui.global::<TextScrollTiming>().get_detail_travel(),
+            DegaussWindow::get_detail_end,
+            DegaussWindow::set_detail_end,
         );
+    }
+
+    fn restart_plain_help_marquee(&self) {
+        if self.screen.has_plain_help() {
+            self.start_marquee(
+                &self.plain_help_marquee,
+                self.ui.global::<TextScrollTiming>().get_help_travel(),
+                DegaussWindow::get_plain_help_end,
+                DegaussWindow::set_plain_help_end,
+            );
+        } else {
+            self.plain_help_marquee.stop();
+            self.ui.set_plain_help_end(false);
+        }
     }
 
     /// Start reading a system's library.
@@ -7646,6 +7806,10 @@ impl App {
             self.screen = Screen::Browse;
             self.apply_geometry();
         }
+        self.system_cache = self
+            .system_cache
+            .take()
+            .map(|cache| cache.without_support_files(&config));
         self.opened_config = Some(config.clone());
         self.last_played_open = false;
         self.last_played_rows.clear();
@@ -7786,6 +7950,9 @@ impl App {
     fn listing(&mut self, place: &Place) -> Result<Vec<browse::Row>> {
         let mut rows = if let Some(folder) = self.system_cache.as_ref().and_then(|c| c.get(place)) {
             let mut rows = folder.rows.clone();
+            if let Some(config) = &self.opened_config {
+                config.remove_cached_support_files(&mut rows);
+            }
             if !self.show_empty {
                 rows.retain(|row| row.below != Some(0));
             }
@@ -7797,6 +7964,13 @@ impl App {
             })?;
             library.list(place, self.show_empty)?.0
         };
+        if self.settings.hide_missing_arcade_roms == Some(true)
+            && self.open_system.as_deref() == Some("Arcade")
+        {
+            if let Some(config) = &self.opened_config {
+                crate::arcade_roms::filter(&self.cache_dir, place, config, &mut rows)?;
+            }
+        }
         if let Some(provider) = self.artwork_provider.as_ref() {
             provider.apply_prepared(&mut rows);
             rows.sort_by(|left, right| {
@@ -8011,6 +8185,9 @@ impl App {
         for warning in &warnings {
             crate::note(warning);
         }
+        if warnings.is_empty() {
+            self.catalogue_update.record_rebuild(id);
+        }
         self.index = Some(next_index);
         self.apply_index();
         let error = (!warnings.is_empty()).then(|| warnings.join("\n"));
@@ -8049,6 +8226,9 @@ impl App {
     /// a scraper may or may not have filled in.
     /// Identify the exact browse place under any menu currently covering it.
     fn current_view_place(&self) -> Option<ViewPlace> {
+        if self.ai.previous_explore.is_some() {
+            return Some(ai_view_place());
+        }
         if self.browsing == Browsing::Categories {
             if let Some(id) = &self.home.folder {
                 return Some(ViewPlace::Games {
@@ -8499,10 +8679,14 @@ impl App {
     }
 
     fn invalidate_artwork_provider_group(&mut self, group: &str) {
-        if let Some(catalogue) = &mut self.explore.catalogue {
-            catalogue
-                .signatures
-                .retain(|id, _| crate::artwork_pack::source_group(id) != Some(group));
+        for system in &self.all_systems {
+            if crate::artwork_pack::source_group(&system.def.id) == Some(group) {
+                *self
+                    .explore
+                    .source_revisions
+                    .entry(system.def.id.clone())
+                    .or_default() += 1;
+            }
         }
         self.invalidate_decoded_pack_group(group);
         if self.artwork_provider.as_ref().is_some_and(|provider| {
@@ -9376,12 +9560,6 @@ impl App {
         self.last_played_rows.get(&row.sort_key)
     }
 
-    /// Which system's folders a path sits in, deepest first so a system
-    /// inside another system's folder answers for its own.
-    fn owner_of(&self, path: &Path) -> Option<String> {
-        owner_of_path(&self.all_systems, path)
-    }
-
     /// Correct the counts for anything hidden underneath.
     ///
     /// The counts written down were counted before anything was hidden, so
@@ -9412,25 +9590,28 @@ impl App {
     /// and only the picture is taken: the row stays a folder under its own
     /// name, with its own count, and opens as one.
     ///
-    /// Inside favourites a folder is a shelf and keeps its heart. A custom
-    /// system image remains the fallback for a folder without one clear game
-    /// picture, but does not hide a picture that can be derived for the folder.
+    /// An explicit folder image comes first. Without one, Favourites keep their
+    /// heart and other folders retain the usual derived art or system fallback.
     fn derive_folder_covers(&self, rows: &mut [browse::Row]) {
-        if self.in_favorites() {
-            return;
-        }
-        let Some(cache) = self.system_cache.as_ref() else {
-            return;
-        };
+        let preferences = self
+            .open_system
+            .as_ref()
+            .and_then(|system| self.settings.folder_preferences.get(system));
         let provider = self.artwork_provider.as_ref();
         // A Pack that is unusable or not yet prepared answers nothing for
         // any game, so there is nothing under any folder to find.
-        if provider.is_some_and(|provider| !provider.covers_prepared()) {
+        let derive = self.system_cache.as_ref().filter(|_| {
+            !self.in_favorites() && provider.is_none_or(|provider| provider.covers_prepared())
+        });
+        if preferences.is_none() && derive.is_none() {
             return;
         }
         for row in rows.iter_mut() {
             if let browse::Kind::Enter(place) = &row.kind {
-                if row.below != Some(0) {
+                if let Some(path) = folder_image_path(preferences, place, self.logo_dir.as_deref())
+                {
+                    row.cover = Some(path);
+                } else if let Some(cache) = derive.filter(|_| row.below != Some(0)) {
                     row.cover =
                         derived_folder_cover(cache, place, &self.settings.hidden_paths, provider);
                 }
@@ -9588,11 +9769,13 @@ impl App {
         if self.explore.active {
             let selected = self.explore_selected().map(crate::explore::Entry::key);
             if let Some(catalogue) = &mut self.explore.catalogue {
-                catalogue.present_names(
+                std::sync::Arc::make_mut(&mut catalogue.data).present_names_in_order(
                     self.game_name_display,
                     self.settings.use_mra_filenames.unwrap_or(false),
+                    self.ai.previous_explore.is_none(),
                 );
             }
+            self.refresh_explore_favourites();
             self.filter_explore(false);
             if let Some(at) = self.explore.matches.iter().position(|at| {
                 self.explore
@@ -9807,6 +9990,20 @@ impl App {
 
     /// Where browsing currently is, for the title bar.
     fn here_label(&self) -> String {
+        if self.ai.previous_explore.is_some() {
+            return self
+                .ai
+                .guide
+                .as_ref()
+                .map(|g| {
+                    if g.unmatched.is_empty() {
+                        g.heading.clone()
+                    } else {
+                        format!("{} unmatched · {}", g.unmatched.len(), g.heading)
+                    }
+                })
+                .unwrap_or_else(|| guides::NAME.into());
+        }
         if self.explore.active {
             return self
                 .explore_collection_edit()
@@ -10249,12 +10446,21 @@ impl App {
             .clone()
             .or_else(|| self.core_system_id())
             .or_else(|| self.open_system.clone());
-        let selected_core = core_system
-            .as_ref()
-            .and_then(|id| self.settings.core_choices.get(id))
-            .map(String::as_str);
+        let selected_core = core_system.as_deref().and_then(|id| {
+            crate::game_launch_cores::effective_version(
+                &self.settings,
+                id,
+                &override_launch,
+                &config,
+            )
+        });
         let selected_family = core_system.as_deref().and_then(|id| {
-            crate::game_launch_cores::effective(&self.settings, id, &override_launch)
+            crate::game_launch_cores::effective_for_media(
+                &self.settings,
+                id,
+                &override_launch,
+                &config,
+            )
         });
         let ra_first = self.settings.core_preference.unwrap_or_default()
             == crate::settings::CorePreference::RetroAchievementsFirst;
@@ -10316,26 +10522,28 @@ impl App {
                 )
             }
         };
-        let history = if (self.settings.last_played.unwrap_or(0) > 0
-            || self.settings.start_last_game_on_boot.unwrap_or(false))
-            && self.last_played_problem.is_none()
-        {
-            history_system.map(|system| HistoryUpdate {
-                path: crate::history::path_beside(&self.settings_path),
-                entry: crate::history::Entry {
-                    system,
-                    launch: history_launch,
-                    name: name.clone(),
-                },
+        let played = history_system.map(|system| HistoryUpdate {
+            path: crate::history::path_beside(&self.settings_path),
+            entry: crate::history::Entry {
+                system,
+                launch: history_launch,
+                name: name.clone(),
+            },
+        });
+        let history = played
+            .as_ref()
+            .filter(|_| {
+                (self.settings.last_played.unwrap_or(0) > 0
+                    || self.settings.start_last_game_on_boot.unwrap_or(false))
+                    && self.last_played_problem.is_none()
             })
-        } else {
-            None
-        };
+            .cloned();
         match plan {
             Ok(plan) => Some(Outcome::Launch {
                 plan: Box::new(plan),
                 name,
                 history,
+                played,
                 active_game: match override_launch {
                     browse::Launch::File(path)
                         if path.is_absolute() && crate::zip::split_member_path(&path).is_none() =>
@@ -10363,6 +10571,7 @@ impl App {
                 plan: Box::new(plan),
                 name: row.name.clone(),
                 history: None,
+                played: None,
                 active_game: None,
             }),
             Err(error) => {
@@ -10444,8 +10653,7 @@ impl App {
             .settings
             .hidden_paths
             .iter()
-            .filter_map(|key| key_path(key))
-            .filter_map(|path| self.owner_of(&path))
+            .flat_map(|key| hidden_count_owners(&self.all_systems, key))
             .collect();
         for id in affected {
             let Some(system) = self.all_systems.iter().find(|s| s.def.id == id) else {
@@ -11344,8 +11552,10 @@ impl App {
     fn pause_index_marquees(&mut self) {
         self.marquee.stop();
         self.detail_marquee.stop();
+        self.plain_help_marquee.stop();
         self.ui.set_marquee_end(false);
         self.ui.set_detail_end(false);
+        self.ui.set_plain_help_end(false);
     }
 
     /// Counters do not change the covered list, artwork or metadata models.
@@ -11512,6 +11722,7 @@ impl App {
                     index,
                     cache,
                     mut warnings,
+                    rebuilt,
                     folders,
                     games,
                     elapsed,
@@ -11540,9 +11751,14 @@ impl App {
                         }
                     }
                     if let Some(system) = system {
-                        if let Some(catalogue) = &mut self.explore.catalogue {
-                            catalogue.signatures.remove(&system.def.id);
+                        if rebuilt && warnings.is_empty() {
+                            self.catalogue_update.record_rebuild(&system.def.id);
                         }
+                        *self
+                            .explore
+                            .source_revisions
+                            .entry(system.def.id.clone())
+                            .or_default() += 1;
                         crate::note(&format!(
                             "index {}: {:.3}s, {} games",
                             system.def.id,
@@ -11672,6 +11888,27 @@ impl App {
             .as_ref()
             .is_some_and(|storage| storage.rebuilding.is_some());
         let finished = self.build.take().expect("active build");
+        if std::mem::take(&mut self.enabling_arcade_rom_filter) && !finished.cancelling {
+            let problem = match crate::arcade_roms::read(&self.cache_dir) {
+                Ok(Some(_)) => {
+                    self.settings.hide_missing_arcade_roms = Some(true);
+                    (!self.save_settings()).then(|| {
+                        self.message
+                            .take()
+                            .unwrap_or_else(|| "Could not save Arcade ROM filter".into())
+                    })
+                }
+                Ok(None) => Some("Arcade ROM check was not created; the filter remains Off".into()),
+                Err(error) => Some(error.to_string()),
+            };
+            if let Some(problem) = problem {
+                self.build_warning(problem.clone());
+                if let Some(id) = self.web.rebuild_job.take() {
+                    let details = self.message_after_build.as_deref().unwrap_or(&problem);
+                    self.web_finish_job(id, Err(WebError::new("index", details)));
+                }
+            }
+        }
         self.restore_unfinished_storage();
         if let Err(error) = crate::cache::save_index(&self.cache_dir, &finished.index) {
             self.build_warning(format!("Cache index not written: {error}"));
@@ -12365,6 +12602,7 @@ impl App {
                 plan: Box::new(plan),
                 name,
                 history: None,
+                played: None,
                 active_game: None,
             }),
             Err(error) => {
@@ -12554,6 +12792,9 @@ impl App {
                 }
                 if self.settings.show_explore.unwrap_or(false) {
                     categories.push((crate::explore::NAME.to_string(), 0));
+                }
+                if self.settings.ai_enabled.unwrap_or(false) && !self.kiosk_locked {
+                    categories.push((crate::ai_guides::HOME_CATEGORY.to_string(), 0));
                 }
                 continue;
             }
@@ -12788,6 +13029,12 @@ impl App {
         if self.kiosk_locked && !self.kiosk_category_allowed(&name) {
             return;
         }
+        if name == crate::ai_guides::HOME_CATEGORY {
+            if self.settings.ai_enabled.unwrap_or(false) && !self.kiosk_locked {
+                self.ai_open(AiPage::Prompts);
+            }
+            return;
+        }
         if name == crate::explore::NAME {
             self.open_explore(None);
             return;
@@ -12886,15 +13133,36 @@ impl App {
             .unwrap_or_default()
     }
 
-    /// A cover cache with nothing in it, composited against the surface
-    /// colour that is actually on screen.
+    // At HDMI resolutions the first cached size can already be the display
+    // size. Filter at that reduction too, before any smaller layout preview.
+    fn smooth_source_images(&self) -> bool {
+        !low_line_output(self.width, self.height) && self.settings.hdmi_smoothing.unwrap_or(false)
+    }
+
+    fn browse_cache(&self, capacity: usize, ground: [u8; 3]) -> CoverCache {
+        let edge = self
+            .config
+            .app
+            .cover_size
+            .max(self.width.max(self.height) / 2);
+        if self.smooth_source_images() {
+            CoverCache::new_area(
+                AreaBox {
+                    width: edge,
+                    height: edge,
+                    fit: AreaFit::Contain,
+                },
+                capacity,
+                ground,
+            )
+        } else {
+            CoverCache::new(edge, capacity, ground)
+        }
+    }
+
     fn fresh_cover_cache(&self) -> CoverCache {
         let palette = self.effective_palette();
-        CoverCache::new(
-            self.config
-                .app
-                .cover_size
-                .max(self.width.max(self.height) / 2),
+        self.browse_cache(
             self.config.app.art_cache.max(8),
             [palette.surface.r, palette.surface.g, palette.surface.b],
         )
@@ -12902,11 +13170,7 @@ impl App {
 
     fn fresh_group_cover_cache(&self) -> CoverCache {
         let palette = self.effective_palette();
-        CoverCache::new(
-            self.config
-                .app
-                .cover_size
-                .max(self.width.max(self.height) / 2),
+        self.browse_cache(
             8,
             [
                 palette.background.r,
@@ -12916,8 +13180,8 @@ impl App {
         )
     }
 
-    fn crt_smoothing(&self) -> bool {
-        self.settings.crt_smoothing.unwrap_or(true) && low_line_output(self.width, self.height)
+    fn image_smoothing(&self) -> bool {
+        smooth_images(&self.settings, self.width, self.height)
     }
 
     pub fn display_mask(&self) -> Option<&str> {
@@ -13019,7 +13283,7 @@ impl App {
 
     fn fresh_gallery_cover_cache(&self) -> CoverCache {
         let (edge, box_size, capacity, ground) = self.gallery_cache_spec();
-        if self.crt_smoothing() {
+        if self.image_smoothing() {
             CoverCache::new_area(box_size, capacity, ground)
         } else {
             CoverCache::new(edge, capacity, ground)
@@ -13477,6 +13741,8 @@ impl App {
             OptionOperation::WebAccess(option) => self.open_web_option(option),
             OptionOperation::None => (),
             OptionOperation::OpenControllers => self.open_controllers(),
+            OptionOperation::OpenAiSettings => self.ai_open(AiPage::Setup),
+            OptionOperation::CheckCatalogue => self.catalogue_open(),
             OptionOperation::Adjust(delta) => self.adjust_option_value(option, delta),
             OptionOperation::OpenThemeEditor => self.open_theme_editor(),
             OptionOperation::OpenCustomViews => {
@@ -13787,6 +14053,11 @@ impl App {
                 self.apply_geometry();
                 self.touch_selection();
             }
+            OptionId::HdmiSmoothing => {
+                self.settings.hdmi_smoothing = Some(!self.settings.hdmi_smoothing.unwrap_or(false));
+                self.apply_geometry();
+                self.touch_selection();
+            }
             OptionId::VideoPreset => {
                 let masks = self.display_masks.len();
                 // A preset saved by the earlier unrestricted picker remains
@@ -13941,6 +14212,17 @@ impl App {
                 self.settings.scroll_title_strip =
                     Some(!self.settings.scroll_title_strip.unwrap_or(true));
             }
+            OptionId::TextScrollSpeed => {
+                let at = step(
+                    self.text_scroll_speed_index(),
+                    delta,
+                    TEXT_SCROLL_PACES.len(),
+                );
+                self.settings.text_scroll_speed = Some(at as u8 + 1);
+                self.apply_text_scroll_speed();
+                self.restart_marquee();
+                self.restart_detail_marquee();
+            }
             OptionId::ShowStats => {
                 self.show_stats = !self.show_stats;
                 self.settings.show_stats = Some(self.show_stats);
@@ -13970,6 +14252,10 @@ impl App {
             }
             OptionId::AttractMode => {
                 self.settings.attract_mode = Some(!self.attract_mode());
+            }
+            OptionId::AttractCoverOnly => {
+                self.settings.attract_cover_only =
+                    Some(!self.settings.attract_cover_only.unwrap_or(false));
             }
             OptionId::AttractModeMenu => {
                 self.settings.attract_mode_menu =
@@ -14127,6 +14413,36 @@ impl App {
                 // Its height belongs to the list when it is not there.
                 self.apply_geometry();
             }
+            OptionId::HideMissingArcadeRoms => {
+                self.dirty = true;
+                if self.settings.hide_missing_arcade_roms == Some(true) {
+                    self.settings.hide_missing_arcade_roms = Some(false);
+                } else {
+                    match crate::arcade_roms::read(&self.cache_dir) {
+                        Ok(Some(_)) => self.settings.hide_missing_arcade_roms = Some(true),
+                        Ok(None) if self.all_systems.iter().any(|s| s.def.id == "Arcade") => {
+                            self.index_return_screen = self.screen;
+                            self.index_terminal = None;
+                            self.index_details = false;
+                            self.rebuild_ordinary_system("Arcade");
+                            self.enabling_arcade_rom_filter = self.build.is_some();
+                            return;
+                        }
+                        Ok(None) => {
+                            self.message = Some("No Arcade library is available to check.".into());
+                            return;
+                        }
+                        Err(error) => {
+                            self.message = Some(error.to_string());
+                            return;
+                        }
+                    }
+                }
+                if self.open_system.as_deref() == Some("Arcade") && self.browsing == Browsing::Games
+                {
+                    self.relist_here_preserving_game_filters();
+                }
+            }
             OptionId::ShowEmpty => {
                 self.show_empty = !self.show_empty;
                 self.settings.show_empty = Some(self.show_empty);
@@ -14191,6 +14507,8 @@ impl App {
                 self.apply_geometry();
             }
             OptionId::Controllers
+            | OptionId::AiGuides
+            | OptionId::CatalogueUpdate
             | OptionId::CustomViews
             | OptionId::ResetCustomViews
             | OptionId::RebuildCache
@@ -14256,8 +14574,10 @@ impl App {
             OptionId::StartFolder => self
                 .settings
                 .start_folder
-                .clone()
-                .unwrap_or_else(|| "Home".to_string()),
+                .as_deref()
+                .map(guides::category_label)
+                .unwrap_or("Home")
+                .to_string(),
             OptionId::ResetCustomViews => match self.settings.custom_views.len() {
                 0 => "None".to_string(),
                 count => format!("{count} set"),
@@ -14280,6 +14600,7 @@ impl App {
             },
             OptionId::ShowArt => on_off(self.show_art),
             OptionId::CrtSmoothing => on_off(self.settings.crt_smoothing.unwrap_or(true)),
+            OptionId::HdmiSmoothing => on_off(self.settings.hdmi_smoothing.unwrap_or(false)),
             OptionId::VideoPreset => self
                 .video_preset()
                 .and_then(|name| {
@@ -14302,6 +14623,10 @@ impl App {
             OptionId::FolderBrackets => on_off(self.folder_brackets),
             OptionId::ShowGamePosition => on_off(self.settings.show_game_position.unwrap_or(true)),
             OptionId::ScrollTitleStrip => on_off(self.settings.scroll_title_strip.unwrap_or(true)),
+            OptionId::TextScrollSpeed => {
+                let at = self.text_scroll_speed_index();
+                format!("{} ({})", at + 1, TEXT_SCROLL_PACES[at].1)
+            }
             OptionId::ShowStats => on_off(self.show_stats),
             OptionId::Present => capitalised(self.present_label),
             OptionId::SwitchIni => self
@@ -14324,6 +14649,9 @@ impl App {
             OptionId::ScreenRotation => self.global_screen_rotation.label().to_string(),
             OptionId::ShowHidden => on_off(self.show_hidden),
             OptionId::ShowEmpty => on_off(self.show_empty),
+            OptionId::HideMissingArcadeRoms => {
+                on_off(self.settings.hide_missing_arcade_roms.unwrap_or(false))
+            }
             OptionId::ShowOther => on_off(self.show_other),
             OptionId::ShowUtility => on_off(self.show_utility),
             OptionId::ShowCores => on_off(self.show_cores),
@@ -14331,6 +14659,8 @@ impl App {
             OptionId::ShowUnstable => on_off(self.show_unstable),
             OptionId::ShowScripts => on_off(self.settings.show_scripts.unwrap_or(true)),
             OptionId::ShowExplore => on_off(self.settings.show_explore.unwrap_or(false)),
+            OptionId::AiGuides => on_off(self.settings.ai_enabled.unwrap_or(false)),
+            OptionId::CatalogueUpdate => ">".into(),
             OptionId::CorePreference => self
                 .settings
                 .core_preference
@@ -14394,6 +14724,7 @@ impl App {
                 seconds => format!("{} minutes", seconds / 60),
             },
             OptionId::AttractMode => on_off(self.attract_mode()),
+            OptionId::AttractCoverOnly => on_off(self.settings.attract_cover_only.unwrap_or(false)),
             OptionId::AttractModeMenu => on_off(self.settings.attract_mode_menu.unwrap_or(false)),
             OptionId::ScreensaverSpeed => match self.screensaver_speed() {
                 2 => "2x".to_string(),
@@ -14919,6 +15250,14 @@ impl App {
             return ">".to_string();
         }
         match self.menu.get(index).map(String::as_str) {
+            Some(GAME_CORE_VERSION) => self
+                .selected_game_target(false)
+                .and_then(|t| {
+                    crate::game_launch_cores::saved_version(&self.settings, &t.system_id, &t.key)
+                })
+                .map(crate::game_launch_cores::version_label)
+                .unwrap_or("Use System Setting")
+                .to_string(),
             Some(GAME_LAUNCH_CORE) => self
                 .selected_game_launch_core_target()
                 .and_then(|target| {
@@ -15026,6 +15365,7 @@ impl App {
             action,
             GAME_INFORMATION
                 | GAME_LAUNCH_CORE
+                | GAME_CORE_VERSION
                 | ARTWORK_PACK_MATCH
                 | ADD_FAVORITE
                 | REMOVE_FAVORITE
@@ -15159,7 +15499,7 @@ impl App {
         })
     }
 
-    fn selected_game_launch_core_target(&self) -> Option<GameLaunchCoreTarget> {
+    fn selected_core_game(&self) -> Option<GameLaunchCoreTarget> {
         let target = self.selected_game_target(false)?;
         let config = self
             .all_systems
@@ -15169,15 +15509,23 @@ impl App {
         if !crate::launch::game_core_selectable(&config, &target.launch) {
             return None;
         }
-        let saved = self
-            .settings
+        Some(target)
+    }
+
+    fn selected_game_launch_core_target(&self) -> Option<GameLaunchCoreTarget> {
+        self.selected_core_game()
+            .filter(|target| self.game_family_action(target))
+    }
+
+    fn game_family_action(&self, target: &GameLaunchCoreTarget) -> bool {
+        self.settings
             .game_launch_cores
             .get(&target.system_id)
-            .is_some_and(|games| games.contains_key(&target.key));
-        if !crate::launch_cores::has_alternatives(&config) && !saved {
-            return None;
-        }
-        Some(target)
+            .is_some_and(|games| games.contains_key(&target.key))
+            || self
+                .all_systems
+                .iter()
+                .any(|s| s.def.id == target.system_id && !s.def.compatible_cores.is_empty())
     }
 
     fn selected_pack_match_target(&self) -> Option<GameLaunchCoreTarget> {
@@ -15390,14 +15738,51 @@ impl App {
                 .get(&target.system_id)
                 .map(String::as_str),
             selected.as_deref(),
-            self.settings
-                .core_choices
-                .get(&target.system_id)
-                .map(String::as_str),
+            crate::game_launch_cores::effective_version(
+                &self.settings,
+                &target.system_id,
+                &target.launch,
+                &config,
+            ),
             self.settings.core_preference.unwrap_or_default()
                 == crate::settings::CorePreference::RetroAchievementsFirst,
         );
         self.show_launch_core_choices(LaunchCoreTarget::Game(target), choices, selected.as_deref());
+    }
+
+    fn current_game_versions(
+        &self,
+        target: &GameLaunchCoreTarget,
+    ) -> Option<(Vec<crate::launch_cores::Choice>, Option<String>)> {
+        let system = self
+            .all_systems
+            .iter()
+            .find(|s| s.def.id == target.system_id)?;
+        Some(crate::game_launch_cores::version_choices(
+            &self.settings,
+            &target.system_id,
+            &target.launch,
+            &system.to_config(),
+            Path::new(&self.config.menu_root),
+        ))
+    }
+
+    fn open_game_core_version(&mut self) {
+        let Some(target) = self.selected_core_game() else {
+            return;
+        };
+        let Some((choices, notice)) = self.current_game_versions(&target) else {
+            return;
+        };
+        let selected =
+            crate::game_launch_cores::saved_version(&self.settings, &target.system_id, &target.key)
+                .map(str::to_owned);
+        self.show_launch_core_choices(
+            LaunchCoreTarget::GameVersion(target),
+            choices,
+            selected.as_deref(),
+        );
+        self.message = notice;
     }
 
     fn choose_launch_core(&mut self) {
@@ -15413,6 +15798,42 @@ impl App {
         };
         let mut settings = self.settings.clone();
         match &target {
+            LaunchCoreTarget::GameVersion(game) => {
+                if !choice.id.is_empty() {
+                    // Web Access can change this game's family, or a build can
+                    // disappear while the native picker is open. Validate on save.
+                    let Some((current, notice)) = self.current_game_versions(game) else {
+                        self.message = Some("This game's system is no longer available.".into());
+                        self.dirty = true;
+                        return;
+                    };
+                    if !current
+                        .iter()
+                        .any(|row| row.id == choice.id && row.available)
+                    {
+                        let saved = crate::game_launch_cores::saved_version(
+                            &self.settings,
+                            &game.system_id,
+                            &game.key,
+                        )
+                        .map(str::to_owned);
+                        self.show_launch_core_choices(target.clone(), current, saved.as_deref());
+                        self.message = Some(notice.unwrap_or_else(|| {
+                            format!(
+                                "{} is unavailable for this game's compatible core.",
+                                choice.label
+                            )
+                        }));
+                        return;
+                    }
+                }
+                crate::game_launch_cores::set_version(
+                    &mut settings,
+                    &game.system_id,
+                    &game.key,
+                    (!choice.id.is_empty()).then_some(choice.id.as_str()),
+                );
+            }
             LaunchCoreTarget::System(id) if choice.id.is_empty() => {
                 settings.launch_cores.remove(id);
             }
@@ -15440,7 +15861,12 @@ impl App {
                 self.message = match outcome {
                     crate::settings::SaveOutcome::Durable => None,
                     crate::settings::SaveOutcome::InstalledWithWarning(warning) => {
-                        Some(format!("Launch Core: {}\n{warning}", choice.label))
+                        let setting = if matches!(target, LaunchCoreTarget::GameVersion(_)) {
+                            "Core Version"
+                        } else {
+                            "Launch Core"
+                        };
+                        Some(format!("{setting}: {}\n{warning}", choice.label))
                     }
                 };
             }
@@ -15553,6 +15979,7 @@ impl App {
 
     /// Open the grid of letters.
     fn open_find(&mut self, mode: FindMode) {
+        self.new_physical_text_field();
         self.find_mode = mode;
         self.name_keyboard_page = name_keyboard::Page::Lower;
         let cells = if mode == FindMode::Search {
@@ -15686,6 +16113,10 @@ impl App {
     }
 
     fn open_name_keyboard(&mut self, purpose: NamePurpose, draft: String) {
+        self.new_physical_text_field();
+        if purpose == NamePurpose::AiKey {
+            self.ai.key_provider = Some((self.ai_provider(), self.ai.key_revision));
+        }
         self.name_keyboard_purpose = purpose;
         self.name_keyboard_page = if self.name_keyboard_purpose == NamePurpose::UnlockKiosk {
             NamePage::Pin
@@ -15720,19 +16151,29 @@ impl App {
             return;
         };
         match key {
-            NameKey::Character(character) => {
-                if self.name_keyboard_draft.chars().count() < 255 {
-                    self.name_keyboard_draft.push(character);
-                }
-            }
-            NameKey::Space => {
-                if self.name_keyboard_draft.chars().count() < 255 {
-                    self.name_keyboard_draft.push(' ');
-                }
-            }
+            NameKey::Character(c) => self.edit_name_text(TextEdit::Insert(c)),
+            NameKey::Space => self.edit_name_text(TextEdit::Insert(' ')),
             NameKey::Clear => self.name_keyboard_draft.clear(),
             NameKey::Save | NameKey::Cancel => {}
         }
+        self.dirty = true;
+    }
+
+    fn edit_name_text(&mut self, edit: TextEdit) {
+        if let TextEdit::Insert(c) = edit {
+            if !name_keyboard::character_is_offered(c)
+                || (self.name_keyboard_purpose == NamePurpose::UnlockKiosk && !c.is_ascii_digit())
+            {
+                return;
+            }
+        }
+        let limit = match self.name_keyboard_purpose {
+            NamePurpose::AiKey => guides::KEY_LIMIT,
+            NamePurpose::AiPromptName => guides::PROMPT_NAME_LIMIT,
+            NamePurpose::AiPromptText | NamePurpose::AiQuickQuestion => guides::PROMPT_TEXT_LIMIT,
+            _ => 255,
+        };
+        edit.apply(&mut self.name_keyboard_draft, limit);
         self.dirty = true;
         if self.name_keyboard_purpose == NamePurpose::UnlockKiosk
             && self.name_keyboard_draft.len() == 6
@@ -15744,6 +16185,10 @@ impl App {
     fn finish_name_keyboard(&mut self) {
         let draft = self.name_keyboard_draft.clone();
         match self.name_keyboard_purpose.clone() {
+            NamePurpose::AiKey
+            | NamePurpose::AiPromptName
+            | NamePurpose::AiPromptText
+            | NamePurpose::AiQuickQuestion => self.ai_finish_input(draft),
             NamePurpose::WebPassword => self.finish_web_password(&draft),
             NamePurpose::WebPort => self.finish_web_port(&draft),
             NamePurpose::UnlockKiosk => {
@@ -15856,6 +16301,9 @@ impl App {
     }
 
     fn handle_name_keyboard(&mut self, action: Action) {
+        if self.ai_keyboard_action(action) {
+            return;
+        }
         if matches!(
             self.name_keyboard_purpose,
             NamePurpose::WebPassword | NamePurpose::WebPort
@@ -15923,12 +16371,71 @@ impl App {
             }
             Action::Accept => self.pick_name_key(),
             Action::Quit => self.finish_name_keyboard(),
-            Action::Context => {
-                self.name_keyboard_draft.pop();
-            }
+            Action::Context => self.edit_name_text(TextEdit::Backspace),
             Action::Menu => self.cycle_name_keyboard(),
             Action::CyclePresent | Action::HoldShortcut(_) => {}
         }
+        self.dirty = true;
+    }
+
+    fn keyboard_text_active(&self) -> bool {
+        (match self.screen {
+            Screen::Find => self.find_mode == FindMode::Search,
+            Screen::NameKeyboard | Screen::ScraperKeyboard => true,
+            Screen::ThemeEditor => self
+                .theme_editor
+                .as_ref()
+                .is_some_and(|e| e.mode == EditorMode::Name),
+            _ => false,
+        }) && self.message.is_none()
+            && self.pending.is_none()
+            && !self.web_writing()
+            && self.build.is_none()
+            && self.index_terminal.is_none()
+    }
+
+    fn new_physical_text_field(&mut self) {
+        self.physical_text_generation = self.physical_text_generation.wrapping_add(1);
+        self.physical_composer.clear();
+    }
+
+    fn physical_text_field(&mut self) -> Option<u64> {
+        let screen = self.keyboard_text_active().then_some(self.screen);
+        if self.physical_text_screen != screen {
+            self.physical_text_screen = screen;
+            self.new_physical_text_field();
+        }
+        screen.map(|_| self.physical_text_generation)
+    }
+
+    fn physical_text_edits(&mut self, edits: impl IntoIterator<Item = TextEdit>) {
+        self.last_input = Instant::now();
+        self.cancel_pending_saver_on_input();
+        for edit in edits {
+            if !self.keyboard_text_active() {
+                break;
+            }
+            match self.screen {
+                Screen::Find => self.edit_search_text(edit),
+                Screen::NameKeyboard => self.edit_name_text(edit),
+                Screen::ScraperKeyboard => self.edit_scraper_text(edit),
+                Screen::ThemeEditor => {
+                    if let Some(editor) = &mut self.theme_editor {
+                        editor.edit_name_text(edit);
+                        self.sync_theme_editor();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn edit_search_text(&mut self, edit: TextEdit) {
+        if matches!(edit, TextEdit::Insert(c) if !name_keyboard::character_is_offered(c)) {
+            return;
+        }
+        edit.apply(&mut self.filter, usize::MAX);
+        self.apply_filter();
         self.dirty = true;
     }
 
@@ -15937,12 +16444,14 @@ impl App {
         if self.find_mode == FindMode::Search {
             match name_keyboard::keys(self.name_keyboard_page, false).get(self.find_list.selected())
             {
-                Some(name_keyboard::Key::Character(character)) => self.filter.push(*character),
-                Some(name_keyboard::Key::Space) => self.filter.push(' '),
-                Some(name_keyboard::Key::Clear) => self.filter.clear(),
-                _ => return,
+                Some(NameKey::Character(c)) => self.edit_search_text(TextEdit::Insert(*c)),
+                Some(NameKey::Space) => self.edit_search_text(TextEdit::Insert(' ')),
+                Some(NameKey::Clear) => {
+                    self.filter.clear();
+                    self.apply_filter();
+                }
+                _ => {}
             }
-            self.apply_filter();
             return;
         }
         let Some(letter) = FIND_CELLS.chars().nth(self.find_list.selected()) else {
@@ -16503,13 +17012,29 @@ impl App {
                     })
             });
         let selected_family = origin_launch.as_ref().and_then(|launch| {
-            crate::game_launch_cores::effective(&self.settings, &origin_id, launch)
+            crate::game_launch_cores::effective_for_media(
+                &self.settings,
+                &origin_id,
+                launch,
+                &config,
+            )
         });
-        let selected_core = self
-            .settings
-            .core_choices
-            .get(&origin_id)
-            .map(String::as_str);
+        let selected_core = origin_launch.as_ref().map_or_else(
+            || {
+                self.settings
+                    .core_choices
+                    .get(&origin_id)
+                    .map(String::as_str)
+            },
+            |launch| {
+                crate::game_launch_cores::effective_version(
+                    &self.settings,
+                    &origin_id,
+                    launch,
+                    &config,
+                )
+            },
+        );
         let ra_first = self.settings.core_preference.unwrap_or_default()
             == crate::settings::CorePreference::RetroAchievementsFirst;
         let name = self
@@ -16593,7 +17118,13 @@ impl App {
                 let Some(stem) = self.favorite_stem(target, &fav_name, ".mgl", renamed) else {
                     return;
                 };
-                crate::favorites::add_game(target, &stem, &mgl)
+                crate::launch::save_library_favorite(
+                    Path::new(&self.config.menu_root),
+                    &config,
+                    target,
+                    &stem,
+                    &mgl,
+                )
             }
             // A core file is linked to, not described. The link keeps the
             // real filename, not the shown name: the stock script resolves
@@ -16714,7 +17245,18 @@ impl App {
                         name: system.name().to_string(),
                     })
             }
-            Browsing::Games => None,
+            Browsing::Games => {
+                let (system, _) = self.current_folder_place()?;
+                let row = self.browse_row(self.game_list.selected())?;
+                let browse::Kind::Enter(place) = &row.kind else {
+                    return None;
+                };
+                Some(ImageTarget::Folder {
+                    system,
+                    place: place.key(),
+                    name: row.name.clone(),
+                })
+            }
         }
     }
 
@@ -16788,28 +17330,19 @@ impl App {
         let Some(target) = self.category_image_target.clone() else {
             return;
         };
-        let Some(logo_dir) = self.logo_dir.as_deref() else {
-            self.message = Some("The logos folder is unavailable.".to_string());
-            return;
-        };
-        match target.install(logo_dir, &choice.path) {
-            Ok(_) => self.refresh_category_image(),
+        match target.change(self, Some(&choice.path)) {
+            Ok(outcome) => self.finish_image_change(outcome),
             Err(error) => {
                 crate::note(&format!("custom art could not be saved: {error}"));
-                self.message =
-                    Some("That image could not be saved. Choose another PNG or JPG.".to_string());
+                self.message = Some(format!("That image could not be saved:\n{error}"));
                 self.dirty = true;
             }
         }
     }
 
     fn clear_category_image(&mut self, target: &ImageTarget) {
-        let Some(logo_dir) = self.logo_dir.as_deref() else {
-            self.message = Some("The logos folder is unavailable.".to_string());
-            return;
-        };
-        match target.clear(logo_dir) {
-            Ok(_) => self.refresh_category_image(),
+        match target.change(self, None) {
+            Ok(outcome) => self.finish_image_change(outcome),
             Err(error) => {
                 crate::note(&format!("custom art could not be cleared: {error}"));
                 self.message = Some("Degauss could not clear the custom image.".to_string());
@@ -16817,6 +17350,15 @@ impl App {
                 self.apply_geometry();
                 self.dirty = true;
             }
+        }
+    }
+
+    fn finish_image_change(&mut self, outcome: SaveOutcome) {
+        self.refresh_category_image();
+        if let SaveOutcome::InstalledWithWarning(error) = outcome {
+            self.message = Some(format!(
+                "Image choice saved, but flushing settings failed:\n{error}"
+            ));
         }
     }
 
@@ -17914,9 +18456,11 @@ impl App {
                             warnings.extend(match_warnings);
                             self.settings = *settings;
                             let provider = *provider;
-                            if let Some(catalogue) = &mut self.explore.catalogue {
-                                catalogue.signatures.remove(&provider.system_id);
-                            }
+                            *self
+                                .explore
+                                .source_revisions
+                                .entry(provider.system_id.clone())
+                                .or_default() += 1;
                             if self.open_system.as_deref() == Some(&provider.system_id) {
                                 self.artwork_provider = Some(provider.clone());
                             }
@@ -18376,6 +18920,13 @@ impl App {
             .extend(install_warnings);
 
         let staged_ids: HashSet<String> = caches.iter().map(|staged| staged.id.clone()).collect();
+        if self.source_recovery_warnings.is_empty()
+            && self.source_recovery_storage_warnings.is_empty()
+        {
+            for staged in &staged_ids {
+                self.catalogue_update.record_rebuild(staged);
+            }
+        }
         let group = self
             .source_system_id
             .as_deref()
@@ -18901,16 +19452,17 @@ impl App {
             && self
                 .browse_row(self.game_list.selected())
                 .is_some_and(|row| matches!(row.kind, browse::Kind::Play(_)));
-        let image_override = self.selected_image_target().map(|target| {
-            self.logo_dir
-                .as_deref()
-                .is_some_and(|logo_dir| target.has_override(logo_dir))
-        });
+        let image_override = self
+            .selected_image_target()
+            .map(|target| target.has_override(self.logo_dir.as_deref(), &self.settings));
         let game_data_source = context_system
             .as_deref()
             .is_some_and(crate::artwork_pack::supports);
         let favorite_folder = self.selected_favorite_folder().is_some();
-        let game_launch_core = self.selected_game_launch_core_target().is_some();
+        let core_game = self.selected_core_game();
+        let game_launch_core = core_game
+            .as_ref()
+            .is_some_and(|t| self.game_family_action(t));
         let core_system = self.core_system_id();
         let launch_core = core_system.as_deref().is_some_and(|id| {
             self.all_systems
@@ -18930,6 +19482,7 @@ impl App {
                 image_override,
                 game_data_source,
                 game_launch_core,
+                game_core_version: core_game.is_some(),
                 artwork_pack_match: self.selected_pack_match_target().is_some(),
                 launch_core: !self.last_played_open && launch_core,
                 core_version: !self.last_played_open && core_system.is_some(),
@@ -19146,6 +19699,7 @@ impl App {
             Some(ScraperRow::ImageType) => "Choose the default artwork type for systems without their own image choice.",
             Some(ScraperRow::Metadata) => "Choose no metadata changes, filling empty fields, or replacement of existing fields.",
             Some(ScraperRow::Start) => "Start scraping this scope with the selected image and metadata settings.",
+            Some(ScraperRow::Search) if self.scraper_settings.source != crate::scraper::ScraperSource::Libretro => "Search by title or ScreenScraper game ID, e.g. id:114416.",
             Some(ScraperRow::Search) => "Search again, even if matched. Image and metadata settings still apply.",
             Some(ScraperRow::ClearLogin) => "Remove the saved ScreenScraper username and password after confirmation.",
             Some(ScraperRow::Back) => "Save these settings and return to the previous menu.",
@@ -19270,6 +19824,7 @@ impl App {
     }
 
     fn open_scraper_keyboard(&mut self, field: ScraperField) {
+        self.new_physical_text_field();
         self.scraper_keyboard_field = field;
         self.scraper_keyboard_page = ScraperKeyboardPage::Lower;
         self.scraper_keyboard_draft = match field {
@@ -19301,15 +19856,17 @@ impl App {
         let Some((_, character)) = keys.get(self.scraper_keyboard_list.selected()) else {
             return;
         };
+        self.edit_scraper_text(TextEdit::Insert(*character));
+    }
+
+    fn edit_scraper_text(&mut self, edit: TextEdit) {
         let limit = match self.scraper_keyboard_field {
             ScraperField::Username => 80,
             ScraperField::Password => 256,
             ScraperField::SearchTerm => 160,
         };
-        if self.scraper_keyboard_draft.chars().count() < limit {
-            self.scraper_keyboard_draft.push(*character);
-            self.dirty = true;
-        }
+        edit.apply(&mut self.scraper_keyboard_draft, limit);
+        self.dirty = true;
     }
 
     fn finish_scraper_keyboard(&mut self) {
@@ -20334,9 +20891,7 @@ impl App {
             }
             Action::Accept => self.pick_scraper_key(),
             Action::Quit => self.finish_scraper_keyboard(),
-            Action::Context => {
-                self.scraper_keyboard_draft.pop();
-            }
+            Action::Context => self.edit_scraper_text(TextEdit::Backspace),
             Action::Menu => self.cycle_scraper_keyboard(),
             Action::CyclePresent | Action::HoldShortcut(_) => {}
         }
@@ -20764,13 +21319,7 @@ impl App {
             self.leave_screensaver();
             return None;
         }
-        if let Some(job) = self.saver_job.take() {
-            // A button pressed while initial pictures are loading keeps the
-            // current screen. The idle attempt cannot appear afterward.
-            job.cancel();
-            self.saver_attract_candidates = None;
-            self.manual_attract_mode = false;
-        }
+        self.cancel_pending_saver_on_input();
         if self.screen == Screen::Splash {
             // Nobody should have to wait for a logo.
             let _ = action;
@@ -20974,7 +21523,26 @@ impl App {
             return None;
         }
 
+        if self.catalogue_input(action) {
+            return None;
+        }
+        if let Some(outcome) = self.ai_input(action) {
+            return outcome;
+        }
         if self.screen == Screen::Information {
+            if action == Action::Accept {
+                if let Some(q) = self.ai_related_question() {
+                    match self.ai_start(q, false) {
+                        Ok(()) => {
+                            if let Some(reader) = self.information.take() {
+                                reader.job.cancel();
+                            }
+                        }
+                        Err(e) => self.ai_fail(e),
+                    }
+                    return None;
+                }
+            }
             self.handle_information(action);
             return None;
         }
@@ -21159,11 +21727,7 @@ impl App {
                 if self.screen == Screen::Browse {
                     self.open_context();
                 } else if self.screen == Screen::Find && self.find_mode == FindMode::Search {
-                    self.filter.pop();
-                    if self.find_mode == FindMode::Search {
-                        self.apply_filter();
-                    }
-                    self.dirty = true;
+                    self.edit_search_text(TextEdit::Backspace);
                 } else {
                     return self.go_back();
                 }
@@ -21330,6 +21894,8 @@ impl App {
                         self.use_default_core_version();
                     } else if choice == GAME_LAUNCH_CORE {
                         self.open_game_launch_core();
+                    } else if choice == GAME_CORE_VERSION {
+                        self.open_game_core_version();
                     } else if choice == ARTWORK_PACK_MATCH {
                         self.open_pack_matches();
                     } else if choice == SYSTEM_LAUNCH_CORE {
@@ -21424,8 +21990,7 @@ impl App {
                         self.screen = Screen::Help;
                         self.apply_geometry();
                     } else if choice == "About" {
-                        self.screen = Screen::About;
-                        self.apply_geometry();
+                        self.open_about();
                     } else {
                         // Leaving is irreversible from the user's point of
                         // view, so it asks.
@@ -21523,6 +22088,16 @@ impl App {
     /// The picture, the words under it, whether the heart should stand in
     /// for both, and whether the picture is game artwork rather than a logo.
     fn current_art(&self) -> (Option<PathBuf>, String, bool, bool) {
+        if self.screen == Screen::Information && self.ai.page == Some(AiPage::Story) {
+            if let Some(game) = self.ai.story_game() {
+                return (
+                    game.row.cover.clone(),
+                    game.row.name.clone(),
+                    false,
+                    game.row.cover.is_some(),
+                );
+            }
+        }
         match (self.screen, self.browsing) {
             (Screen::ArtworkPackMatch, _) => self
                 .menu_list
@@ -21557,11 +22132,9 @@ impl App {
                                 return (Some(cover.to_path_buf()), row.name.clone(), false, true);
                             }
                         }
-                        // Inside favourites a folder is a shelf the user
-                        // made. It has no artwork and never will, and its
-                        // name is already the row: the mark says more.
-                        let heart =
-                            self.in_favorites() && matches!(row.kind, browse::Kind::Enter(_));
+                        let heart = self.in_favorites()
+                            && matches!(row.kind, browse::Kind::Enter(_))
+                            && row.cover.is_none();
                         // A folder's picture, when it has one, is a game's
                         // artwork too: a logo is never written into a row.
                         let game_art = row.cover.is_some();
@@ -21615,10 +22188,11 @@ impl App {
         }
     }
 
-    /// The source-space bounds of the actual Details picture on a low-line
-    /// framebuffer.
+    /// The source-space bounds of the actual Details picture when smoothing.
     fn low_resolution_detail_preview_box(&self, horizontal_scale: f32) -> Option<(u32, u32)> {
-        if self.screen != Screen::Browse || self.layout != Layout::Details || !self.crt_smoothing()
+        if self.screen != Screen::Browse
+            || self.layout != Layout::Details
+            || !self.image_smoothing()
         {
             return None;
         }
@@ -21665,7 +22239,7 @@ impl App {
     }
 
     fn low_resolution_row_preview_box(&self, horizontal_scale: f32) -> Option<(u32, u32)> {
-        if self.screen != Screen::Browse || !self.crt_smoothing() {
+        if self.screen != Screen::Browse || !self.image_smoothing() {
             return None;
         }
         let geometry = self.geometry;
@@ -21693,7 +22267,7 @@ impl App {
     }
 
     fn low_resolution_information_preview_box(&self, horizontal_scale: f32) -> Option<(u32, u32)> {
-        if self.screen != Screen::Information || !self.crt_smoothing() {
+        if self.screen != Screen::Information || !self.image_smoothing() {
             return None;
         }
         let safe_width = self.width as f32 - self.geometry.inset_x * 2.0;
@@ -21706,7 +22280,7 @@ impl App {
     }
 
     fn low_resolution_picker_preview_box(&self) -> Option<(u32, u32)> {
-        if !self.crt_smoothing() {
+        if !self.image_smoothing() {
             return None;
         }
         let landscape_fraction = match self.screen {
@@ -22194,7 +22768,13 @@ impl App {
                 for key in
                     name_keyboard::keys(self.name_keyboard_page, self.name_keyboard_controls())
                 {
-                    rows.push(plain_row(&key.label(), ""));
+                    if key == NameKey::Save
+                        && self.name_keyboard_purpose == NamePurpose::AiQuickQuestion
+                    {
+                        rows.push(plain_row("Send", ""));
+                    } else {
+                        rows.push(plain_row(&key.label(), ""));
+                    }
                 }
             }
             Screen::ScraperKeyboard => {
@@ -22207,6 +22787,9 @@ impl App {
                 let cell = self.saver_cell();
                 let count = self.saver_pool.len();
                 self.ui.set_saver_launchable(false);
+                self.ui.set_saver_cover_only(
+                    self.active_attract_mode() && self.settings.attract_cover_only.unwrap_or(false),
+                );
                 if count > 0 {
                     let travelled = (self.saver_offset / cell).floor();
                     let first = travelled as usize % count;
@@ -22214,7 +22797,7 @@ impl App {
                     let needed = (self.width as f32 / cell).ceil() as usize + 2;
                     for step in 0..needed {
                         let picture = self.saver_pool[(first + step) % count].clone();
-                        let image = if self.crt_smoothing() {
+                        let image = if self.image_smoothing() {
                             self.saver_covers.get(&picture.path).map(to_image)
                         } else {
                             self.cover_for(&picture.path, None, false)
@@ -22431,7 +23014,7 @@ impl App {
                                 favorite: browse_row_favorite(
                                     self.layout,
                                     row.favorite,
-                                    inside_favorites && row.is_folder(),
+                                    inside_favorites && row.is_folder() && !has_cover,
                                 ),
                                 cover,
                                 has_cover,
@@ -22521,7 +23104,9 @@ impl App {
             }
             Screen::Context => {
                 for index in range {
-                    let value = if self.controllers.menu.is_some() {
+                    let value = if self.ai.page.is_some() || self.catalogue_update.open {
+                        String::new()
+                    } else if self.controllers.menu.is_some() {
                         self.controller_rows()
                             .get(index)
                             .map(|(_, value)| value.clone())
@@ -22529,7 +23114,7 @@ impl App {
                     } else {
                         self.context_value(index)
                     };
-                    if self.menu[index] == CORE_VERSION {
+                    if matches!(self.menu[index].as_str(), CORE_VERSION | GAME_CORE_VERSION) {
                         // Full nightly paths use the existing title marquee on small screens.
                         rows.push(plain_row(&format!("{CORE_VERSION}: {value}"), ""));
                     } else {
@@ -22603,7 +23188,8 @@ impl App {
                     }
                 }
             }
-            Screen::About | Screen::Splash => {
+            Screen::Splash => self.ui.set_about_ip(SharedString::default()),
+            Screen::About => {
                 // The wordmark is drawn by the interface layer; there are no
                 // rows to build.
             }
@@ -22839,7 +23425,9 @@ impl App {
                     .launch_core_target
                     .as_ref()
                     .map(|target| match target {
-                        LaunchCoreTarget::Game(game) => game.name.clone(),
+                        LaunchCoreTarget::Game(game) | LaunchCoreTarget::GameVersion(game) => {
+                            game.name.clone()
+                        }
                         LaunchCoreTarget::System(id) => self
                             .all_systems
                             .iter()
@@ -22915,7 +23503,9 @@ impl App {
                     .launch_core_target
                     .as_ref()
                     .map(|target| match target {
-                        LaunchCoreTarget::Game(game) => game.name.clone(),
+                        LaunchCoreTarget::Game(game) | LaunchCoreTarget::GameVersion(game) => {
+                            game.name.clone()
+                        }
                         LaunchCoreTarget::System(id) => self
                             .all_systems
                             .iter()
@@ -22997,6 +23587,10 @@ impl App {
             Screen::NameKeyboard => (
                 match self.name_keyboard_purpose {
                     NamePurpose::WebPassword => "Set Web Password".to_string(),
+                    NamePurpose::AiKey => format!("{} API key", self.ai_provider().label()),
+                    NamePurpose::AiPromptName => "Prompt name".into(),
+                    NamePurpose::AiPromptText => "Prompt text".into(),
+                    NamePurpose::AiQuickQuestion => guides::QUICK.into(),
                     NamePurpose::WebPort => "Set Web Port".to_string(),
                     NamePurpose::SaveView => "Save Custom View".to_string(),
                     NamePurpose::RenameView(_) => "Rename Custom View".to_string(),
@@ -23173,6 +23767,10 @@ impl App {
                 "A Select, B Back, Left/Right Page".to_string(),
             ),
             Screen::LaunchCore => {
+                let version = matches!(
+                    self.launch_core_target,
+                    Some(LaunchCoreTarget::GameVersion(_))
+                );
                 let game = matches!(
                     self.launch_core_target.as_ref(),
                     Some(LaunchCoreTarget::Game(_))
@@ -23181,7 +23779,11 @@ impl App {
                     .launch_core_choices
                     .get(self.menu_list.selected())
                     .map(|choice| {
-                        if choice.id.is_empty() {
+                        if version {
+                            if choice.id.is_empty() { "Use this system's Core Version setting." }
+                            else if !choice.available { "This version is unavailable. Select an installed version or Use System Setting." }
+                            else { "Use this installed core version for this game only." }
+                        } else if choice.id.is_empty() {
                             if game {
                                 "Use this game's system Launch Core setting."
                             } else {
@@ -23198,7 +23800,15 @@ impl App {
                         }
                     })
                     .unwrap_or_default();
-                ("Launch Core".to_string(), detail.to_string())
+                (
+                    if version {
+                        "Core Version"
+                    } else {
+                        "Launch Core"
+                    }
+                    .to_string(),
+                    detail.to_string(),
+                )
             }
             Screen::GameDataSource => (
                 if self.source_choice_is_shared() {
@@ -23311,6 +23921,20 @@ impl App {
             }
         }
         self.ui.set_heading(SharedString::from(heading));
+        if self.catalogue_update.open && self.screen == Screen::Context {
+            self.ui.set_heading("System Catalogue".into());
+            self.ui.set_plain_scope("System Catalogue".into());
+            self.ui
+                .set_plain_help(self.control_hint(&self.catalogue_update.status).into());
+            status = self.catalogue_update.status.clone();
+        }
+        if self.ai.page.is_some() && matches!(self.screen, Screen::Context | Screen::Information) {
+            let (heading, help) = self.ai_chrome();
+            self.ui.set_heading(heading.into());
+            self.ui.set_plain_scope(crate::ai_guides::NAME.into());
+            self.ui.set_plain_help(self.control_hint(&help).into());
+            status = help;
+        }
         if self.controllers.menu.is_some() {
             let (heading, help, controls) = self.controller_heading_help();
             self.ui.set_heading(heading.into());
@@ -23332,6 +23956,11 @@ impl App {
         };
         self.ui.set_status(SharedString::from(displayed_status));
         let controls_are_mapped = matches!(self.screen.ui_index(), 1 | 4);
+        let information_explore_similar = self.screen == Screen::Information
+            && self.ai.page != Some(AiPage::Story)
+            && self.ai_related_question().is_some();
+        self.ui
+            .set_information_explore_similar(information_explore_similar);
         let bottom_controls = match self.screen.ui_index() {
             0 if self.kiosk_locked => "A Select  B Back  Y Menu".into(),
             0 if self.explore.job.is_some() => String::new(),
@@ -23355,6 +23984,10 @@ impl App {
             1 => self.ui.get_plain_help().to_string(),
             4 => self.ui.get_grid_help().to_string(),
             5 => status.clone(),
+            6 if self.ai.page == Some(AiPage::Story) => "A Play   ←→ Next   B Back".to_string(),
+            6 if information_explore_similar => {
+                "A Explore similar   ↑↓ Scroll   B Back".to_string()
+            }
             6 => "↑↓ Scroll   B Back".to_string(),
             _ => String::new(),
         };
@@ -23395,7 +24028,7 @@ impl App {
             self.ui.set_find_query(
                 if matches!(
                     self.name_keyboard_purpose,
-                    NamePurpose::UnlockKiosk | NamePurpose::WebPassword
+                    NamePurpose::UnlockKiosk | NamePurpose::WebPassword | NamePurpose::AiKey
                 ) {
                     "*".repeat(self.name_keyboard_draft.len())
                 } else {
@@ -23508,6 +24141,7 @@ impl App {
                         plan: Box::new(plan),
                         name: "Physical Disc".to_string(),
                         history: None,
+                        played: None,
                         active_game: None,
                     }),
                     Err(error) => {
@@ -23522,11 +24156,18 @@ impl App {
         }
     }
 
+    fn reset_after_input_loss(&mut self, ini_chord: &mut IniChord, repeater: &mut Repeater) {
+        self.new_physical_text_field();
+        self.invalidate_controller_report();
+        ini_chord.reset_for_device_loss();
+        repeater.clear_all();
+    }
+
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn run(
         &mut self,
         surface: &mut dyn Surface,
-        input: &mut InputReader,
+        mut poll_input: impl FnMut() -> (Vec<(PendingInput, std::time::SystemTime)>, bool),
         presenter: &mut Presenter,
         mut owner_alive: impl FnMut() -> Result<bool>,
     ) -> Result<Outcome> {
@@ -23536,6 +24177,16 @@ impl App {
         });
         let mut ini_chord = IniChord::default();
         let mut duplicates = DuplicateGuard::new();
+        enum DiscoverResultFrame {
+            AwaitingPaint,
+            Presented(std::time::SystemTime),
+        }
+        let mut discover_frame = None;
+        let showing_discover_results = |app: &Self| {
+            app.screen == Screen::Browse
+                && app.ai.page.is_none()
+                && app.ai.previous_explore.is_some()
+        };
         let mut first_frame_done = false;
         // Dropped for good if the device ever declines, so a framebuffer
         // without the ioctl costs one failed call rather than one per frame.
@@ -23604,6 +24255,7 @@ impl App {
                 return Ok(outcome);
             }
             self.poll_misterzine();
+            self.catalogue_poll();
             if let Some(outcome) = self.poll_web() {
                 if !matches!(outcome, Outcome::Script(_)) {
                     self.save_settings();
@@ -23627,24 +24279,41 @@ impl App {
             repeater.set_hold_context(self.selection_revision);
             repeater.set_hold_shortcuts(self.available_hold_shortcuts());
             let controller_mapping = self.controller_mapping();
-            let edges = input.poll();
+            if discover_frame.is_some() && !showing_discover_results(self) {
+                discover_frame = None;
+            }
+            let (edges, device_lost) = poll_input();
+            let _ = self.physical_text_field();
             if self.controllers.reset_input {
                 repeater.clear_all();
                 ini_chord.reset_for_device_loss();
                 self.controllers.reset_input = false;
             }
-            if input.take_device_loss() {
-                self.invalidate_controller_report();
-                ini_chord.reset_for_device_loss();
-                repeater.clear_all();
+            if device_lost {
+                self.reset_after_input_loss(&mut ini_chord, &mut repeater);
             }
-            for (input_edge, at) in edges {
+            let mut terminal_input_cleared = false;
+            for (key, at) in edges {
+                if let PendingInput::InputResync(node) = key {
+                    if let Some(node) = node {
+                        self.new_physical_text_field();
+                        ini_chord.reset_for_device_loss();
+                        duplicates.clear_source(node);
+                        repeater.clear_source(node);
+                    } else {
+                        self.reset_after_input_loss(&mut ini_chord, &mut repeater);
+                    }
+                    continue;
+                }
                 self.poll_controller_report(now, true);
                 if self.controllers.reset_input {
                     repeater.clear_all();
                     ini_chord.reset_for_device_loss();
                     self.controllers.reset_input = false;
                 }
+                let Some(input_edge) = key.resolve_in(self.physical_text_field()) else {
+                    continue;
+                };
                 if !input_edge.controller
                     && input_edge.source_node.is_some_and(|node| {
                         self.controller_consumes_raw_key(node, input_edge.key_code)
@@ -23652,14 +24321,76 @@ impl App {
                 {
                     continue;
                 }
+                let navigation = match input_edge.kind {
+                    InputKind::Navigation(edge) => {
+                        if matches!(edge, KeyEdge::Down(_)) {
+                            self.physical_composer.clear();
+                        }
+                        edge
+                    }
+                    InputKind::Text(modifiers) => {
+                        if !terminal_input_cleared {
+                            if let Err(error) = crate::input::clear_frontend_terminal_input() {
+                                self.physical_composer.clear();
+                                self.add_to_message(format!(
+                                    "Cannot clear the frontend terminal input: {error}"
+                                ));
+                                continue;
+                            }
+                            terminal_input_cleared = true;
+                        }
+                        match self
+                            .physical_composer
+                            .console_edits(input_edge.key_code, modifiers)
+                        {
+                            Ok(edits) => self.physical_text_edits(edits.into_iter().flatten()),
+                            Err(error) => {
+                                self.physical_composer.clear();
+                                self.add_to_message(format!(
+                                    "Cannot read the console keyboard layout: {error}"
+                                ));
+                            }
+                        }
+                        continue;
+                    }
+                };
+                // A Select can arrive between the previous input read and the
+                // first answer frame. Do not apply it to a game the user had
+                // not seen, or let it suppress a fresh press as a duplicate.
+                if let Some(frame) = &discover_frame {
+                    let stale = match frame {
+                        DiscoverResultFrame::AwaitingPaint => true,
+                        DiscoverResultFrame::Presented(shown) => {
+                            // evdev uses real time; a clock set back must not lock out Select.
+                            at < *shown && std::time::SystemTime::now() >= *shown
+                        }
+                    };
+                    if stale && showing_discover_results(self) {
+                        let mapped = if input_edge.controller {
+                            controller_mapping.map_edge(navigation)
+                        } else {
+                            navigation
+                        };
+                        if matches!(
+                            mapped,
+                            KeyEdge::Down(Action::Accept) | KeyEdge::Up(Action::Accept)
+                        ) {
+                            continue;
+                        }
+                    }
+                }
                 // Some controllers deliver one press as two very fast press
                 // and release pairs. The second pair is dropped here, before
                 // the repeater, so the held-scroll cadence is not touched.
                 // Judged on the kernel's stamp for each event rather than
                 // this frame's `now`: a frame stalled on a system read
                 // drains every press queued behind it in one poll.
-                let Some(edge) = duplicates.admit(input_edge.edge, input_edge.physical_button, at)
-                else {
+                let Some(edge) = duplicates.admit_from(
+                    navigation,
+                    input_edge.physical_button,
+                    at,
+                    input_edge.source_node,
+                ) else {
                     continue;
                 };
                 let edge = if input_edge.controller {
@@ -23692,12 +24423,18 @@ impl App {
                     }
                 }
                 let action = match edge {
-                    KeyEdge::Down(action) => {
-                        repeater.press_with_button(action, input_edge.physical_button, now)
-                    }
-                    KeyEdge::Up(action) => {
-                        repeater.release_with_button(action, input_edge.physical_button, now)
-                    }
+                    KeyEdge::Down(action) => repeater.press_with_button(
+                        action,
+                        input_edge.physical_button,
+                        input_edge.source_node,
+                        now,
+                    ),
+                    KeyEdge::Up(action) => repeater.release_with_button(
+                        action,
+                        input_edge.physical_button,
+                        input_edge.source_node,
+                        now,
+                    ),
                 };
                 if let Some(action) = action {
                     if let Some(outcome) = self.handle(action) {
@@ -23729,6 +24466,11 @@ impl App {
             }
             // Input must act on the picture already drawn, not on a worker
             // result that has not reached the framebuffer yet.
+            let was_native_working = !self.ai.web_only && self.ai.page == Some(AiPage::Working);
+            self.ai_poll();
+            if was_native_working && showing_discover_results(self) {
+                discover_frame = Some(DiscoverResultFrame::AwaitingPaint);
+            }
             self.poll_saver_job();
             if let Some(outcome) = self.poll_boot_launch(now) {
                 self.save_settings();
@@ -23839,6 +24581,10 @@ impl App {
 
             let drew = if let Some(work) = presenter.draw(&self.window, surface)? {
                 surface.present()?;
+                if matches!(discover_frame, Some(DiscoverResultFrame::AwaitingPaint)) {
+                    discover_frame =
+                        Some(DiscoverResultFrame::Presented(std::time::SystemTime::now()));
+                }
                 self.index_frame_presented();
                 if self.screen == Screen::Browse
                     && self.in_misterzine_browser()
@@ -24062,6 +24808,25 @@ impl App {
     /// Where the user is standing, in a form that can be written down.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn position(&self) -> crate::state::State {
+        if self.ai.previous_explore.is_some() {
+            if self.ai.guide_unsaved {
+                if let Some(origin) = &self.explore.origin {
+                    return origin.position.clone();
+                }
+            }
+            return crate::state::State::record(
+                AI_RESUME,
+                crate::ai_guides::HOME_CATEGORY,
+                &[],
+                if self.ai.page == Some(AiPage::Story) {
+                    self.ai.selected
+                } else {
+                    self.ai_selected_pick().unwrap_or(self.ai.selected)
+                },
+                &self.left_at,
+                &self.category_system,
+            );
+        }
         let mut saved = self.position_browse();
         saved.home = self.home.origin.clone().or_else(|| {
             (self.browsing == Browsing::Categories && self.home.folder.is_some())
@@ -24142,6 +24907,14 @@ impl App {
     /// going back would have led anyway, rather than refusing to start.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn restore_position(&mut self, saved: &crate::state::State) {
+        if saved.system == AI_RESUME {
+            if self.settings.ai_enabled.unwrap_or(false) && !self.kiosk_locked {
+                self.left_at = saved.left_at.clone();
+                self.category_system = saved.category_system.clone();
+                self.ai_restore_story(saved.selected);
+            }
+            return;
+        }
         if self.kiosk_locked {
             return;
         }
@@ -24461,8 +25234,31 @@ impl App {
         }
     }
 
+    fn open_about(&mut self) {
+        let label = match crate::web::local_addresses() {
+            Ok(addresses) => addresses
+                .into_iter()
+                .find(std::net::IpAddr::is_ipv4)
+                .map_or_else(
+                    || "IP: No address".to_string(),
+                    |address| format!("IP: {address}"),
+                ),
+            Err(error) => {
+                crate::note(&format!("about: {error}"));
+                "IP: Unavailable".to_string()
+            }
+        };
+        self.ui.set_about_ip(label.into());
+        self.screen = Screen::About;
+        self.apply_geometry();
+    }
+
     /// Open a screen directly, for the headless render path.
     pub fn set_screen(&mut self, screen: Screen) {
+        if screen == Screen::About {
+            self.open_about();
+            return;
+        }
         if screen == Screen::Scripts {
             self.open_scripts();
             return;
@@ -24884,6 +25680,7 @@ pub enum Outcome {
         plan: Box<crate::launch::LaunchPlan>,
         name: String,
         history: Option<HistoryUpdate>,
+        played: Option<HistoryUpdate>,
         active_game: Option<PathBuf>,
     },
 }
@@ -24966,6 +25763,7 @@ pub(crate) fn test_library_launch_flow(window: Rc<MinimalSoftwareWindow>) {
         menu_folder: None,
     };
     let loaded = Loaded {
+        catalogue_location: None,
         config,
         settings: Settings::default(),
         settings_path: root.join("settings.toml"),
@@ -25648,6 +26446,152 @@ pub(crate) fn test_library_launch_flow(window: Rc<MinimalSoftwareWindow>) {
     );
     assert!(mgl(&mut app).contains("<rbf>_Console/NES</rbf>"));
 
+    {
+        // Use the same registered ZIP member through both interfaces. Family
+        // writes from pre-1.2.3 API clients must not clear the new version.
+        let settings_before = app.settings.clone();
+        let row = app.browse_row(app.game_list.selected()).cloned().unwrap();
+        let web_id = app.web_register(
+            crate::home::Target::Game {
+                system: "NES".into(),
+                launch: member.clone(),
+            },
+            Some(row),
+        );
+        let set_version = |app: &mut App, value: Option<&str>| {
+            app.web_edit_command(WebCommand::GameCoreVersion {
+                revision: app.web_revision(),
+                system: "NES".into(),
+                game: web_id.clone(),
+                version: value.map(str::to_owned),
+            })
+            .unwrap()
+        };
+        app.settings
+            .core_choices
+            .insert("NES".into(), "standard".into());
+        let ra = set_version(&mut app, Some("ra"));
+        assert_eq!(ra["version"], "standard");
+        assert_eq!(ra["game_version"], "ra");
+        assert!(mgl(&mut app).contains("_RA_Cores/Cores/NES"));
+        assert_eq!(
+            crate::game_launch_cores::effective_version(
+                &app.settings,
+                "NES",
+                &other_member,
+                &app.all_systems[0].to_config()
+            ),
+            Some("standard")
+        );
+        app.reopen_context_for(GAME_CORE_VERSION);
+        app.handle(Action::Accept);
+        assert_eq!(app.screen, Screen::LaunchCore);
+        assert_eq!(app.menu[app.menu_list.selected()], "RetroAchievements");
+        app.menu_list
+            .select(app.menu.iter().position(|s| s == nightly).unwrap());
+        let web_family = |app: &mut App, family: Option<&str>| {
+            app.web_edit_command(WebCommand::CoreSelect {
+                revision: app.web_revision(),
+                system: "NES".into(),
+                game: Some(web_id.clone()),
+                family: family.map(str::to_owned),
+                version: None,
+            })
+            .unwrap()
+        };
+        web_family(&mut app, Some("legacy-nes"));
+        app.handle(Action::Accept);
+        assert_eq!(app.screen, Screen::LaunchCore);
+        assert!(app
+            .message
+            .as_deref()
+            .is_some_and(|s| s.contains("unavailable")));
+        assert_eq!(
+            Settings::load(&app.settings_path)
+                .unwrap()
+                .game_core_versions["NES"][&member_key],
+            "ra"
+        );
+        assert!(!app
+            .launch_core_choices
+            .iter()
+            .any(|c| c.id == nightly && c.available));
+        app.handle(Action::Quit); // dismiss the stale-choice message
+        web_family(&mut app, None);
+        app.reopen_context_for(GAME_CORE_VERSION);
+        app.handle(Action::Accept);
+        app.menu_list
+            .select(app.menu.iter().position(|s| s == nightly).unwrap());
+        app.handle(Action::Accept);
+        assert_eq!(
+            Settings::load(&app.settings_path)
+                .unwrap()
+                .game_core_versions["NES"][&member_key],
+            nightly
+        );
+        assert_eq!(
+            app.web_core_choices("NES", Some(&web_id)).unwrap()["game_version"],
+            nightly
+        );
+        assert!(mgl(&mut app).contains(nightly.trim_end_matches(".rbf")));
+        let offline = root.join("_Unstable/temporarily-removed");
+        std::fs::rename(root.join(nightly), &offline).unwrap();
+        assert!(app.confirm_launch().is_none());
+        assert!(app.message.take().is_some());
+        let stale = app.web_core_choices("NES", Some(&web_id)).unwrap();
+        assert!(stale["versions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == nightly && c["available"] == false));
+        assert_eq!(set_version(&mut app, None)["game_version"], JsonValue::Null);
+        assert!(mgl(&mut app).contains("_Console/NES"));
+        std::fs::rename(offline, root.join(nightly)).unwrap();
+        app.settings.core_choices.insert("NES".into(), "ra".into());
+        set_version(&mut app, Some("standard"));
+        let old_client = WebCommand::CoreSelect {
+            revision: app.web_revision(),
+            system: "NES".into(),
+            game: Some(web_id.clone()),
+            family: Some("legacy-nes".into()),
+            version: None,
+        };
+        let legacy = app.web_edit_command(old_client).unwrap();
+        assert_eq!(legacy["game_version"], "standard");
+        assert!(
+            !legacy["versions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["id"] == "ra" || c["id"] == nightly),
+            "only builds matching the selected family"
+        );
+        assert!(mgl(&mut app).contains("_Arcade/LegacyNES"));
+        std::fs::remove_file(root.join("_Arcade/LegacyNES.rbf")).unwrap();
+        assert_eq!(
+            app.web_core_choices("NES", Some(&web_id)).unwrap()["choose_family"],
+            true,
+            "a stale family must remain clearable"
+        );
+        app.web_edit_command(WebCommand::CoreSelect {
+            revision: app.web_revision(),
+            system: "NES".into(),
+            game: Some(web_id.clone()),
+            family: None,
+            version: None,
+        })
+        .unwrap();
+        assert_eq!(
+            app.web_core_choices("NES", Some(&web_id)).unwrap()["choose_family"],
+            false,
+            "one usable family has no redundant action"
+        );
+        assert!(mgl(&mut app).contains("_Console/NES"));
+        assert_eq!(set_version(&mut app, None)["game_version"], JsonValue::Null);
+        assert!(mgl(&mut app).contains("_RA_Cores/Cores/NES"));
+        std::fs::write(root.join("_Arcade/LegacyNES.rbf"), b"legacy").unwrap();
+        app.web_save(settings_before).unwrap();
+    }
     app.reopen_context_for(CORE_VERSION);
     assert!(app.menu.iter().any(|row| row == CORE_VERSION));
     app.menu_list
@@ -26085,9 +27029,14 @@ pub(crate) fn test_library_launch_flow(window: Rc<MinimalSoftwareWindow>) {
             plan,
             name,
             history,
+            played,
             active_game,
         } => {
             assert_eq!(name, "Physical Disc");
+            assert!(
+                played.is_none(),
+                "booting a core is not playing an indexed game"
+            );
             assert_eq!(
                 plan.command,
                 format!(
@@ -26171,6 +27120,7 @@ fn test_network_startup_flow(window: Rc<MinimalSoftwareWindow>) {
         Duration::from_secs(2),
     );
     let loaded = Loaded {
+        catalogue_location: None,
         config,
         settings: Settings::default(),
         settings_path,
@@ -27201,6 +28151,8 @@ mod tests {
     fn option_actions_are_reachable_only_through_a() {
         let actions = [
             (OptionId::Controllers, OptionOperation::OpenControllers),
+            (OptionId::AiGuides, OptionOperation::OpenAiSettings),
+            (OptionId::CatalogueUpdate, OptionOperation::CheckCatalogue),
             (OptionId::CustomViews, OptionOperation::OpenCustomViews),
             (
                 OptionId::ResetCustomViews,
@@ -27262,6 +28214,8 @@ mod tests {
     fn every_value_uses_left_for_previous_and_right_or_a_for_next() {
         let actions = [
             OptionId::Controllers,
+            OptionId::AiGuides,
+            OptionId::CatalogueUpdate,
             OptionId::CustomViews,
             OptionId::ResetCustomViews,
             OptionId::ResetHidden,
@@ -27600,6 +28554,43 @@ mod tests {
 
     fn found_system(id: &str, paths: &[&str]) -> FoundSystem {
         found_system_with_extensions(id, paths.iter().map(PathBuf::from).collect(), &["rom"])
+    }
+
+    #[test]
+    #[cfg(unix)]
+    #[ignore = "requires a filesystem that permits a literal pipe in a directory name"]
+    fn posix_search_hidden_count_owners_keep_literal_pipes_and_compound_install_paths() {
+        let outer = picker_temp("literal-pipe-hidden-owners");
+        let mods = outer.join("NES|Mods");
+        let folder = mods.join("Folder");
+        let game = mods.join("Orbit.nes");
+        let archive = mods.join("Example.zip");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(&game, b"fixture").unwrap();
+        std::fs::write(&archive, b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0").unwrap();
+        let systems = [
+            found_system_with_extensions("Outer", vec![outer.clone()], &["nes", "zip"]),
+            found_system_with_extensions("Mods", vec![mods.clone()], &["nes", "zip"]),
+        ];
+        for (kind, path) in [("f", &game), ("d", &folder)] {
+            assert_eq!(
+                hidden_count_owners(&systems, &format!("{kind}:{}", path.display()))
+                    .collect::<Vec<_>>(),
+                ["Mods"]
+            );
+        }
+        let owners: HashSet<_> =
+            hidden_count_owners(&systems, &format!("a:{}|Title|Edition", mods.display())).collect();
+        assert!(owners.contains("Mods"));
+        assert!(
+            hidden_count_owners(&systems, &format!("a:{}", archive.display())).any(|s| s == "Mods")
+        );
+        assert!(
+            hidden_count_owners(&systems, &format!("l:{}|Launcher", mods.display()))
+                .next()
+                .is_none()
+        );
+        std::fs::remove_dir_all(outer).unwrap();
     }
 
     fn found_system_with_extensions(

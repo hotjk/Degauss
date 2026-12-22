@@ -26,10 +26,7 @@ impl App {
                     .ok_or_else(|| web_error("The logos folder is unavailable."))?,
             )
         } else {
-            let selected = self
-                .web
-                .targets
-                .get(target)
+            let selected = self.web_visible_target(target)
                 .ok_or_else(|| web_error("Refresh the selected page first."))?;
             match &selected.target {
                 crate::home::Target::Game { .. } => {
@@ -45,7 +42,9 @@ impl App {
                         excluded: self.artwork_pack_scraper_exclusions(),
                     }
                 }
-                crate::home::Target::Category { .. } | crate::home::Target::System { .. } => {
+                crate::home::Target::Category { .. }
+                | crate::home::Target::System { .. }
+                | crate::home::Target::LibraryFolder { .. } => {
                     crate::web::upload::Destination::Logo(
                         self.logo_dir
                             .clone()
@@ -54,7 +53,7 @@ impl App {
                 }
                 _ => {
                     return Err(web_error(
-                        "Choose a game, system, category or personal Home entry.",
+                        "Choose a game, library folder, system, category or personal Home entry.",
                     ))
                 }
             }
@@ -183,8 +182,8 @@ impl App {
                     .find(|found| found.def.id == system)
                     .ok_or_else(|| web_error("The game's system is unavailable."))?;
                 let config = found.to_config();
-                let family = crate::game_launch_cores::effective(&self.settings, &system, &launch);
-                let version = self.settings.core_choices.get(&system).map(String::as_str);
+                let family = crate::game_launch_cores::effective_for_media(&self.settings, &system, &launch,&config);
+                let version = crate::game_launch_cores::effective_version(&self.settings,&system,&launch,&config);
                 let ra = self.settings.core_preference.unwrap_or_default()
                     == crate::settings::CorePreference::RetroAchievementsFirst;
                 let root = Path::new(&self.config.menu_root);
@@ -237,7 +236,7 @@ impl App {
                     ));
                 }
                 if let Some(mgl) = mgl {
-                    crate::favorites::add_game(&folder, stem, &mgl).map_err(web_error)?;
+                    crate::launch::save_library_favorite(root, &config, &folder, stem, &mgl).map_err(web_error)?;
                 } else if let Some(core) = core {
                     if needs_native_arcade_core_link(Some(found), &core) {
                         crate::favorites::ensure_arcade_cores_link(root).map_err(web_error)?;
@@ -250,10 +249,7 @@ impl App {
             }
             WebCommand::FavoriteRemove { game } => {
                 self.web_storage_idle()?;
-                let target = self
-                    .web
-                    .targets
-                    .get(&game)
+                let target = self.web_visible_target(&game)
                     .ok_or_else(|| web_error("Refresh the game list first."))?;
                 let crate::home::Target::Game { system, launch } = &target.target else {
                     return Err(web_error("Choose a favourite game."));
@@ -349,13 +345,10 @@ impl App {
                     entry.image = source;
                     self.web_save(settings)?;
                 } else {
-                    let target = &self
-                        .web
-                        .targets
-                        .get(&target)
+                    let selected = &self.web_visible_target(&target)
                         .ok_or_else(|| web_error("Refresh the target page first."))?
                         .target;
-                    let target = match target {
+                    let target = match selected {
                         crate::home::Target::System { system } => ImageTarget::System {
                             id: system.clone(),
                             name: system.clone(),
@@ -363,12 +356,19 @@ impl App {
                         crate::home::Target::Category { category } => {
                             ImageTarget::Category(category.clone())
                         }
-                        _ => return Err(web_error("Choose a Home entry, category or system.")),
+                        crate::home::Target::LibraryFolder { .. } => {
+                            let (system, place) = self.web_folder_target(&target)?;
+                            ImageTarget::Folder { system, place, name: String::new() }
+                        }
+                        _ => return Err(web_error("Choose a Home entry, category, system or library folder.")),
                     };
-                    if let Some(source) = source {
-                        target.install(directory, &source).map_err(web_error)?;
-                    } else {
-                        target.clear(directory).map_err(web_error)?;
+                    if let SaveOutcome::InstalledWithWarning(error) =
+                        target.change(self, source.as_deref()).map_err(web_error)?
+                    {
+                        return Err(WebError::new(
+                            "durability",
+                            format!("Image choice installed, but flushing settings failed: {error}"),
+                        ));
                     }
                 }
                 self.covers = self.fresh_cover_cache();

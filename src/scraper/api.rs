@@ -29,6 +29,16 @@ const CA_BUNDLE_CANDIDATES: [&str; 3] = [
 ];
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+#[derive(Clone, Copy)]
+pub(crate) enum GuideRequest<'a> {
+    Upload(&'a str),
+    File(&'a str, bool),
+    Conversation(&'a str, bool),
+    Create,
+    Count(&'a str),
+    Answer(&'a str),
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct HttpResponse {
     pub status: u16,
@@ -75,6 +85,136 @@ impl CurlTransport {
         limit: u64,
         max_kib_per_second: Option<u64>,
     ) -> Result<HttpResponse> {
+        self.request(url, limit, max_kib_per_second, None)
+    }
+
+    /// Only these fixed provider operations may receive a key. Headers, including the
+    /// thread beta header, are passed through curl's private standard input.
+    pub(crate) fn guide_request(
+        &self,
+        provider: crate::ai_guides::Provider,
+        key: &str,
+        op: GuideRequest<'_>,
+    ) -> Result<HttpResponse> {
+        use crate::ai_guides::Provider;
+        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(Error::new(
+                ErrorKind::InvalidRequest,
+                "Invalid API key characters",
+            ));
+        }
+        let (base, auth) = match provider {
+            Provider::OpenAi => (
+                "https://api.openai.com/v1",
+                format!("header = \"Authorization: Bearer {}\"\n", curl_quote(key)),
+            ),
+            Provider::Claude => (
+                "https://api.anthropic.com/v1",
+                format!(
+                    "header = \"x-api-key: {}\"\nheader = \"anthropic-version: 2023-06-01\"\n",
+                    curl_quote(key)
+                ),
+            ),
+        };
+        let mut cfg = auth;
+        let temporary;
+        let suffix = match op {
+            GuideRequest::Upload(text) => {
+                temporary = ResponseFile::create()?;
+                std::fs::write(temporary.path(), text.as_bytes())
+                    .map_err(|_| Error::local("Cannot write the temporary AI catalogue"))?;
+                let part = format!(
+                    "file=@\"{}\";filename=catalogue.txt;type=text/plain",
+                    curl_quote(&temporary.path().to_string_lossy())
+                );
+                cfg.push_str(&format!("form = \"{}\"\n", curl_quote(&part)));
+                cfg.push_str(if provider==Provider::OpenAi{"form-string = \"purpose=user_data\"\nform-string = \"expires_after[anchor]=created_at\"\nform-string = \"expires_after[seconds]=2592000\"\n"}else{"form-string = \"expires_in_seconds=2592000\"\n"});
+                "/files".to_owned()
+            }
+            GuideRequest::File(id, delete) | GuideRequest::Conversation(id, delete) => {
+                if id.is_empty()
+                    || id.len() > 256
+                    || !id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                {
+                    return Err(Error::new(
+                        ErrorKind::InvalidRequest,
+                        "Invalid provider resource ID",
+                    ));
+                }
+                if delete {
+                    cfg.push_str("request = \"DELETE\"\n");
+                }
+                let route = if matches!(op, GuideRequest::File(..)) {
+                    "files"
+                } else if provider == Provider::OpenAi {
+                    "conversations"
+                } else {
+                    return Err(Error::new(
+                        ErrorKind::InvalidRequest,
+                        "Invalid provider conversation operation",
+                    ));
+                };
+                format!("/{route}/{id}")
+            }
+            GuideRequest::Create | GuideRequest::Count(_) | GuideRequest::Answer(_) => {
+                let (route, body) = match (provider, op) {
+                    (Provider::OpenAi, GuideRequest::Create) => ("/conversations", "{}"),
+                    (Provider::OpenAi, GuideRequest::Count(b)) => ("/responses/input_tokens", b),
+                    (Provider::Claude, GuideRequest::Count(b)) => ("/messages/count_tokens", b),
+                    (Provider::OpenAi, GuideRequest::Answer(b)) => ("/responses", b),
+                    (Provider::Claude, GuideRequest::Answer(b)) => {
+                        cfg.push_str("header = \"anthropic-beta: message-threads-2026-08-12\"\n");
+                        ("/messages", b)
+                    }
+                    _ => {
+                        return Err(Error::new(
+                            ErrorKind::InvalidRequest,
+                            "Invalid provider operation",
+                        ))
+                    }
+                };
+                // Keep large catalogue/count requests out of curl's size-limited config lines.
+                // The owner-only temporary body contains no authorization header.
+                temporary = ResponseFile::create()?;
+                std::fs::write(temporary.path(), body.as_bytes())
+                    .map_err(|_| Error::local("Cannot write the temporary AI request"))?;
+                cfg.push_str(&format!(
+                    "header = \"Content-Type: application/json\"\ndata-binary = \"@{}\"\n",
+                    curl_quote(&temporary.path().to_string_lossy())
+                ));
+                route.to_owned()
+            }
+        };
+        self.request(
+            &format!("{base}{suffix}"),
+            8 * 1024 * 1024,
+            None,
+            Some(&cfg),
+        )
+        .map_err(|e| service_transport_error(e, provider.label()))
+    }
+
+    /// The catalogue client constructs these URLs from validated Git object IDs.
+    pub(crate) fn catalogue_get(&self, url: &str, limit: u64) -> Result<HttpResponse> {
+        if !(url=="https://api.github.com/repos/giancarloerra/Degauss/git/matching-refs/tags/catalogue-v1-" ||
+            url.strip_prefix("https://raw.githubusercontent.com/giancarloerra/Degauss/").is_some_and(|s|{
+                s.split_once('/').is_some_and(|(sha,file)|sha.len()==40&&sha.bytes().all(|b|b.is_ascii_hexdigit())&&matches!(file,"catalogue/revision.json"|"assets/systems.toml"))
+            })){
+            return Err(Error::new(ErrorKind::InvalidRequest,"Invalid system catalogue URL."));
+        }
+        self.fetch(url, limit, None)
+            .map_err(|error| service_transport_error(error, "GitHub"))
+    }
+
+    fn request(
+        &self,
+        url: &str,
+        limit: u64,
+        max_kib_per_second: Option<u64>,
+        extra_config: Option<&str>,
+    ) -> Result<HttpResponse> {
         if self.cancelled.load(Ordering::Relaxed) {
             return Err(Error::new(ErrorKind::Cancelled, "scrape cancelled"));
         }
@@ -86,13 +226,16 @@ impl CurlTransport {
         }
         let timeout = request_timeout(url, limit, max_kib_per_second);
         let response_file = ResponseFile::create()?;
-        let config = curl_config(
+        let mut config = curl_config(
             url,
             response_file.path(),
             limit,
             max_kib_per_second,
             self.ca_bundle.as_deref(),
         );
+        if let Some(extra) = extra_config {
+            config.push_str(extra);
+        }
         // `-q` must be curl's first option. It prevents a user curlrc from
         // changing the request or copying credentials elsewhere.
         let mut child = Command::new("curl")
@@ -293,6 +436,12 @@ fn first_readable_ca_bundle<'a>(candidates: impl IntoIterator<Item = &'a Path>) 
 }
 
 fn request_timeout(url: &str, limit: u64, max_kib_per_second: Option<u64>) -> Duration {
+    if url.starts_with("https://api.openai.com/v1/")
+        || url.starts_with("https://api.anthropic.com/v1/")
+    {
+        // A full-context answer can take substantially longer than an artwork lookup.
+        return Duration::from_secs(900);
+    }
     if url.starts_with("https://raw.githubusercontent.com/libretro/libretro-database/master/rdb/") {
         // RDB files can be much larger than API replies or thumbnails.
         // Reuse the existing bounded transfer allowance without rate limiting.
@@ -337,6 +486,15 @@ fn curl_spawn_error(error: std::io::Error) -> Error {
 
 fn libretro_transport_error(mut error: Error) -> Error {
     error.detail = error.detail.replace("ScreenScraper", "Libretro");
+    error
+}
+
+fn service_transport_error(mut error: Error, service: &str) -> Error {
+    if error.kind == ErrorKind::Cancelled {
+        error.detail = format!("{service} request cancelled.");
+    } else {
+        error.detail = error.detail.replace("ScreenScraper", service);
+    }
     error
 }
 
@@ -717,8 +875,8 @@ impl Client {
     /// Automatic matching uses [`Self::by_name_with_media_type`] below and still accepts only
     /// an exact normalised title; this broader result is for a person to
     /// inspect and choose from explicitly.
-    pub fn search(&self, system_id: u32, title: &str) -> Result<LookupResponse> {
-        self.search_with_media_type(system_id, title, &self.media_type)
+    pub(super) fn search(&self, system_id: u32, term: SearchTerm<'_>) -> Result<LookupResponse> {
+        self.find_games(system_id, term, &self.media_type)
     }
 
     pub fn search_with_media_type(
@@ -727,21 +885,36 @@ impl Client {
         title: &str,
         media_type: &str,
     ) -> Result<LookupResponse> {
+        // Automatic and batch scraping always treat filenames as titles.
+        self.find_games(system_id, SearchTerm::Title(title), media_type)
+    }
+
+    fn find_games(
+        &self,
+        system_id: u32,
+        term: SearchTerm<'_>,
+        media_type: &str,
+    ) -> Result<LookupResponse> {
         validate_media_type(media_type)?;
-        if title.trim().is_empty() {
+        if matches!(term, SearchTerm::Title(title) if title.trim().is_empty()) {
             return Err(Error::new(
                 ErrorKind::Configuration,
                 "enter a game title to search for",
             ));
         }
         let mut params = self.auth();
-        params.extend([
-            ("systemeid".into(), system_id.to_string()),
-            ("recherche".into(), title.to_string()),
-        ]);
-        let response = self
-            .transport
-            .get("jeuRecherche.php", &params, MAX_XML_BYTES)?;
+        params.push(("systemeid".into(), system_id.to_string()));
+        let endpoint = match term {
+            SearchTerm::Title(title) => {
+                params.push(("recherche".into(), title.to_string()));
+                "jeuRecherche.php"
+            }
+            SearchTerm::Id(id) => {
+                params.push(("gameid".into(), id.to_string()));
+                "jeuInfos.php"
+            }
+        };
+        let response = self.transport.get(endpoint, &params, MAX_XML_BYTES)?;
         match response_status(&response, Answer::Lookup) {
             Err(error) if error.kind == ErrorKind::NotFound => {
                 return Ok(LookupResponse {
@@ -765,11 +938,16 @@ impl Client {
             }
             return Err(error);
         }
-        let parsed = parse(
+        let parsed = parse_response(
             &response.body,
             self.region.as_deref(),
             self.language.as_deref(),
             media_type,
+            false,
+            match term {
+                SearchTerm::Title(_) => None,
+                SearchTerm::Id(id) => Some((id, system_id)),
+            },
         )?;
         if !parsed.saw_game && !parsed.saw_games_container {
             return Err(Error::new(
@@ -929,6 +1107,33 @@ pub enum Lookup {
     Found(Box<Match>),
     NotFound,
     Ambiguous(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SearchTerm<'a> {
+    Title(&'a str),
+    Id(u32),
+}
+
+impl<'a> SearchTerm<'a> {
+    pub(super) fn manual(input: &'a str) -> Result<Self> {
+        let title = input.trim();
+        if let Some((prefix, value)) = title.split_once(':') {
+            if prefix.eq_ignore_ascii_case("id") {
+                let digits = value.trim();
+                if digits.bytes().all(|b| b.is_ascii_digit()) {
+                    if let Ok(id @ 1..) = digits.parse() {
+                        return Ok(Self::Id(id));
+                    }
+                }
+                return Err(Error::new(
+                    ErrorKind::InvalidRequest,
+                    "Use id: followed by a positive game number",
+                ));
+            }
+        }
+        Ok(Self::Title(title))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1308,6 +1513,7 @@ struct Parsed {
 #[derive(Default)]
 struct RawGame {
     id: String,
+    system_id: Option<u32>,
     not_game: bool,
     names: Vec<(String, String)>,
     descriptions: Vec<(String, String)>,
@@ -1349,7 +1555,7 @@ fn parse(
     language: Option<&str>,
     media_type: &str,
 ) -> Result<Parsed> {
-    parse_response(bytes, region, language, media_type, false)
+    parse_response(bytes, region, language, media_type, false, None)
 }
 
 fn parse_hash_response(
@@ -1358,7 +1564,7 @@ fn parse_hash_response(
     language: Option<&str>,
     media_type: &str,
 ) -> Result<Parsed> {
-    parse_response(bytes, region, language, media_type, true)
+    parse_response(bytes, region, language, media_type, true, None)
 }
 
 fn parse_response(
@@ -1367,6 +1573,7 @@ fn parse_response(
     language: Option<&str>,
     media_type: &str,
     prefer_matched_rom_region: bool,
+    requested_ids: Option<(u32, u32)>,
 ) -> Result<Parsed> {
     let text = std::str::from_utf8(bytes).map_err(|_| {
         Error::new(
@@ -1375,6 +1582,9 @@ fn parse_response(
         )
     })?;
     let mut reader = Reader::from_str(text);
+    // An ID lookup uses the attribute, not the system's text. Accept both
+    // <systeme id="66"/> and <systeme id="66">Commodore 64</systeme>.
+    reader.config_mut().expand_empty_elements = requested_ids.is_some();
     let mut stack: Vec<String> = Vec::new();
     let mut parsed = Parsed::default();
     let mut account = Account::default();
@@ -1427,6 +1637,11 @@ fn parse_response(
                         raw.not_game = parse_not_game(not_game)?;
                     }
                     game = Some(raw);
+                } else if requested_ids.is_some() && parent == Some("jeu") && tag == "systeme" {
+                    if let Some(raw) = game.as_mut() {
+                        raw.system_id =
+                            attribute_value(&attributes, "id").and_then(|id| id.parse().ok());
+                    }
                 }
                 let wanted = if parent == Some("ssuser") {
                     matches!(
@@ -1563,6 +1778,18 @@ fn parse_response(
                 }
                 if tag == "jeu" {
                     if let Some(game) = game.take() {
+                        // jeuInfos can ignore systemeid for a gameid lookup.
+                        if let Some((id, system)) = requested_ids {
+                            if game.id.parse::<u32>() != Ok(id) || game.system_id.is_none() {
+                                return Err(Error::new(ErrorKind::MalformedResponse, "ScreenScraper did not confirm the requested game and system IDs"));
+                            }
+                            if game.system_id != Some(system) {
+                                return Err(Error::new(
+                                    ErrorKind::NotFound,
+                                    "That game ID belongs to another system",
+                                ));
+                            }
+                        }
                         if let Some(game) = finish_game(
                             game,
                             region,
@@ -1730,7 +1957,7 @@ fn apply_capture(
         }
         "favregion" => {
             *saw_account = true;
-            account.preferred_region = Some(normalise_account_region(&value)?);
+            account.preferred_region = normalise_account_region(&value)?;
         }
         _ => {
             let Some(game) = game else {
@@ -1885,12 +2112,13 @@ fn parse_not_game(value: &str) -> Result<bool> {
     }
 }
 
-fn normalise_account_region(value: &str) -> Result<String> {
+fn normalise_account_region(value: &str) -> Result<Option<String>> {
     match value.trim().to_ascii_lowercase().as_str() {
-        "france" | "fr" => Ok("fr".into()),
-        "europe" | "eu" => Ok("eu".into()),
-        "usa" | "us" => Ok("us".into()),
-        "japon" | "jp" => Ok("jp".into()),
+        "1" => Ok(None), // ssuserInfos can return this instead of a named region.
+        "france" | "fr" => Ok(Some("fr".into())),
+        "europe" | "eu" => Ok(Some("eu".into())),
+        "usa" | "us" => Ok(Some("us".into())),
+        "japon" | "jp" => Ok(Some("jp".into())),
         _ => Err(Error::new(
             ErrorKind::MalformedResponse,
             "ScreenScraper returned an unknown account region",
@@ -2285,6 +2513,69 @@ mod tests {
     }
 
     #[test]
+    fn account_without_a_named_region_can_scrape_with_local_media_preferences() {
+        let xml = FIXTURE.replace("<favregion>eu</favregion>", "<favregion>1</favregion>");
+        let account = client(HttpResponse {
+            status: 200,
+            content_type: Some("application/xml".into()),
+            body: xml.as_bytes().to_vec(),
+        })
+        .account()
+        .unwrap();
+        assert_eq!(account.preferred_region, None);
+        assert_eq!(account.max_threads, Some(3));
+        for (chosen, expected) in [(None, "World Name"), (Some("jp"), "Nihon")] {
+            let result = parse(xml.as_bytes(), chosen, None, "ss").unwrap();
+            assert_eq!(result.games[0].name, expected);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an authorised ScreenScraper account with no regional preference"]
+    fn live_regionless_account_can_complete_a_manual_title_search() {
+        use crate::scraper::worker::{start_search, SearchEvent, SearchRequest};
+        let cache_dir = std::env::var_os("DEGAUSS_LIVE_SCRAPER_TEST_CACHE")
+            .expect("provide an isolated, empty cache for this live test");
+        let cache_dir = PathBuf::from(cache_dir);
+        assert_eq!(std::fs::read_dir(&cache_dir).unwrap().count(), 0);
+        // Supply this test's credentials on stdin, never in a process argument
+        // or diagnostic. No library or user's scraper configuration is written.
+        let parsed = serde_json::from_reader::<_, (DeveloperCredentials, ScraperSettings)>(
+            std::io::stdin().lock(),
+        );
+        assert!(parsed.is_ok(), "expected the test credentials on stdin");
+        let (developer, settings) = parsed.unwrap();
+        assert!(settings.region.is_none());
+        let mut job = start_search(SearchRequest {
+            system_id: 1,
+            term: "Sonic the Hedgehog".into(),
+            settings,
+            developer: Some(developer),
+            cache_dir,
+        })
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        loop {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "manual search did not finish"
+            );
+            match job.try_recv() {
+                Some(SearchEvent::Finished {
+                    matches, account, ..
+                }) => {
+                    assert!(account.unwrap().preferred_region.is_none());
+                    assert!(!matches.is_empty());
+                    break;
+                }
+                Some(SearchEvent::Failed(e)) => panic!("ScreenScraper search failed: {:?}", e.kind),
+                Some(SearchEvent::Cancelled) => panic!("ScreenScraper search cancelled"),
+                _ => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        }
+    }
+
+    #[test]
     fn documented_account_regions_are_normalised_for_media_selection() {
         for (reported, expected) in [
             ("france", "fr"),
@@ -2293,7 +2584,10 @@ mod tests {
             ("japon", "jp"),
             ("EU", "eu"),
         ] {
-            assert_eq!(normalise_account_region(reported).unwrap(), expected);
+            assert_eq!(
+                normalise_account_region(reported).unwrap().as_deref(),
+                Some(expected)
+            );
         }
         assert_eq!(
             normalise_account_region("unknown").unwrap_err().kind,
@@ -2393,7 +2687,7 @@ mod tests {
                 );
                 assert_eq!(response.alternatives[0].media, found.media);
             }
-            let default = client.search(3, "Fixture").unwrap();
+            let default = client.search(3, SearchTerm::Title("Fixture")).unwrap();
             assert_eq!(
                 default.alternatives[0].media.as_ref().unwrap().url,
                 "https://media.screenscraper.fr/screenshot.png",
@@ -2432,7 +2726,7 @@ mod tests {
         )
         .unwrap();
         for response in [
-            client.search(3, "Fixture").unwrap(),
+            client.search(3, SearchTerm::Title("Fixture")).unwrap(),
             client.by_name(3, "Fixture Game").unwrap(),
         ] {
             assert_eq!(
@@ -2784,7 +3078,9 @@ mod tests {
         };
         let client = client(response);
 
-        let manual = client.search(3, "Adventure").unwrap();
+        let manual = client
+            .search(3, SearchTerm::manual("Adventure").unwrap())
+            .unwrap();
         assert_eq!(
             manual
                 .alternatives
@@ -2802,13 +3098,73 @@ mod tests {
     }
 
     #[test]
+    fn manual_id_reads_empty_system_elements_only_on_the_game() {
+        let lookup = |content: &str| {
+            let body = format!("<Data><jeu id='114416'>{content}<noms><nom region='wor'>M.U.L.E.</nom></noms></jeu></Data>");
+            client(HttpResponse {
+                status: 200,
+                content_type: Some("application/xml".into()),
+                body: body.into_bytes(),
+            })
+            .search(66, SearchTerm::Id(114416))
+        };
+        assert_eq!(lookup("<systeme id='66'/>").unwrap().alternatives.len(), 1);
+        assert_eq!(
+            lookup("<systeme id='3'/>").unwrap_err().kind,
+            ErrorKind::NotFound
+        );
+        assert_eq!(
+            lookup("<rom><systeme id='66'/></rom>").unwrap_err().kind,
+            ErrorKind::MalformedResponse
+        );
+    }
+
+    #[test]
+    fn manual_id_requires_the_selected_system_and_game() {
+        let query = SearchTerm::manual(" ID:114416 ").unwrap();
+        assert_eq!(query, SearchTerm::Id(114416));
+        let xml = b"<Data><jeu id='114416'><systeme id='66'>Commodore 64</systeme>\
+            <noms><nom region='wor'>M.U.L.E.</nom></noms></jeu></Data>";
+        let client = client(HttpResponse {
+            status: 200,
+            content_type: Some("application/xml".into()),
+            body: xml.to_vec(),
+        });
+        let matches = client.search(66, query).unwrap().alternatives;
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].name, "M.U.L.E.");
+        assert_eq!(
+            client.search(3, query).unwrap_err().kind,
+            ErrorKind::NotFound
+        );
+        assert_eq!(
+            client.search(66, SearchTerm::Id(114415)).unwrap_err().kind,
+            ErrorKind::MalformedResponse
+        );
+        assert_eq!(
+            client.by_name(66, "id:114416").unwrap().lookup,
+            Lookup::NotFound
+        );
+        assert_eq!(
+            SearchTerm::manual("Street Fighter: II").unwrap(),
+            SearchTerm::Title("Street Fighter: II")
+        );
+        for bad in ["id:", "id:0", "id:-1", "id:+5", "id:12x", "id:4294967296"] {
+            assert_eq!(
+                SearchTerm::manual(bad).unwrap_err().kind,
+                ErrorKind::InvalidRequest
+            );
+        }
+    }
+
+    #[test]
     fn manual_search_rejects_a_blank_term_before_contacting_the_service() {
         let error = client(HttpResponse {
             status: 200,
             content_type: Some("application/xml".into()),
             body: b"<Data><jeux/></Data>".to_vec(),
         })
-        .search(3, "  \n ")
+        .search(3, SearchTerm::manual("  \n ").unwrap())
         .unwrap_err();
         assert_eq!(error.kind, ErrorKind::Configuration);
     }

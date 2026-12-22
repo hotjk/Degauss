@@ -20,10 +20,10 @@ struct Element {
     range: Range<usize>,
     inner: Range<usize>,
     value: String,
-    follows_acorn_build: bool,
+    follows_media_build: bool,
 }
 
-const FOLLOW_ACORN_BUILD: &str = "degauss-follow-core";
+const FOLLOW_MEDIA_BUILD: &str = "degauss-follow-core";
 
 fn elements(text: &str, path: &Path) -> Result<(Element, Option<Element>)> {
     let mut reader = Reader::from_str(text);
@@ -58,18 +58,18 @@ fn elements(text: &str, path: &Path) -> Result<(Element, Option<Element>)> {
                         return Err(bad("core and setname must be root children"));
                     }
                     let is_rbf = e.name().as_ref().eq_ignore_ascii_case("rbf");
-                    let mut follows_acorn_build = false;
+                    let mut follows_media_build = false;
                     for attribute in e.attributes() {
                         let attribute = attribute.map_err(|e| bad(&e.to_string()))?;
-                        if is_rbf && attribute.key.as_ref() == FOLLOW_ACORN_BUILD {
-                            follows_acorn_build = attribute.value.as_ref() == "1";
+                        if is_rbf && attribute.key.as_ref() == FOLLOW_MEDIA_BUILD {
+                            follows_media_build = attribute.value.as_ref() == "1";
                         }
                     }
                     active = Some((
                         is_rbf,
                         start,
                         reader.buffer_position() as usize,
-                        follows_acorn_build,
+                        follows_media_build,
                     ));
                 }
                 depth += 1;
@@ -78,7 +78,7 @@ fn elements(text: &str, path: &Path) -> Result<(Element, Option<Element>)> {
                 depth = depth
                     .checked_sub(1)
                     .ok_or_else(|| bad("unexpected closing element"))?;
-                if let Some((is_rbf, begin, inner, follows_acorn_build)) = active.take() {
+                if let Some((is_rbf, begin, inner, follows_media_build)) = active.take() {
                     let value = quick_xml::escape::unescape(text[inner..start].trim())
                         .map_err(|e| bad(&e.to_string()))?
                         .into_owned();
@@ -93,7 +93,7 @@ fn elements(text: &str, path: &Path) -> Result<(Element, Option<Element>)> {
                         range: begin..reader.buffer_position() as usize,
                         inner: inner..start,
                         value,
-                        follows_acorn_build,
+                        follows_media_build,
                     });
                 }
             }
@@ -181,13 +181,22 @@ const ACORN_MEDIA_CORES: [(&str, &str); 2] = [
     ("AcornAtom", "AcornAtom_DualSDRAM"),
     ("AcornElectron", "AcornElectron_DualSDRAM"),
 ];
+const SHARP_MZ_2500: (&str, &str) = ("SharpMZ2500", "SharpMZ2500_DualSDRAM");
+const VIDEO_BRAIN: (&str, &str) = ("VideoBrain", "VideoBrain_DualSDRAM");
+const ODYSSEY2_MEDIA_BUILD: &str = "20261202";
 
-/// An undated Acorn reference must resolve to the installed build before
-/// checking media support. A user-pinned dated reference stays fixed.
-pub(crate) fn undated_acorn_media_core(stem: &str) -> bool {
-    ACORN_MEDIA_CORES.iter().any(|(standard, dual)| {
-        stem.eq_ignore_ascii_case(standard) || stem.eq_ignore_ascii_case(dual)
-    })
+/// Resolve these undated families before checking their media build dates.
+/// An explicitly dated reference stays fixed.
+pub(crate) fn undated_media_core(stem: &str) -> bool {
+    ["Svi328", "Laser310", "Lynx48", "PC8001", "MSX", "Odyssey2"]
+        .iter()
+        .any(|name| stem.eq_ignore_ascii_case(name))
+        || ACORN_MEDIA_CORES
+            .into_iter()
+            .chain([SHARP_MZ_2500, VIDEO_BRAIN])
+            .any(|(standard, dual)| {
+                stem.eq_ignore_ascii_case(standard) || stem.eq_ignore_ascii_case(dual)
+            })
 }
 
 fn acorn_media_family(stem: &str) -> Option<&'static str> {
@@ -415,13 +424,14 @@ fn preserve_setname_attributes(old: &str, new: &str, path: &Path) -> Result<Stri
     Ok(result)
 }
 
-/// Adapt verified variant-specific ROM slots and the legacy Atom VHD slot.
+/// Adapt verified build- and variant-specific media slots.
 /// Explicit secondary drives and all unrelated file actions stay untouched.
 fn core_file_slot_patches(
     text: &str,
     path: &Path,
     core: &EffectiveCore,
     source_rbf: &str,
+    target_reference: &str,
 ) -> Result<Vec<(Range<usize>, String)>> {
     let stem = Path::new(&core.rbf)
         .file_name()
@@ -449,6 +459,39 @@ fn core_file_slot_patches(
             } else {
                 // Undated custom builds retain the original direct-load profile.
                 ("f", "2", "1", &["mzf"])
+            }
+        } else if same_core_identity(stem, "MSX")
+            || crate::core_choices::nightly_matches(stem, "_Computer/MSX")
+        {
+            if crate::core_choices::nightly_meets_minimum(stem, Some("20261118")) {
+                ("s", "1", "0", &["vhd"])
+            } else {
+                ("s", "0", "1", &["vhd"])
+            }
+        } else if same_core_identity(stem, "Odyssey2")
+            || crate::core_choices::nightly_matches(stem, "_Console/Odyssey2")
+        {
+            // Generated XROM entries declare legacy F2 in the catalogue.
+            // With the undated reference, Main uses F2 on the old core and
+            // the only cartridge slot, FS1, on the unified core.
+            let unified =
+                crate::core_choices::nightly_meets_minimum(stem, Some(ODYSSEY2_MEDIA_BUILD));
+            let source = Path::new(source_rbf)
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            if unified && !target_reference.eq_ignore_ascii_case("_Console/Odyssey2") {
+                ("f", "2", "1", &["rom"])
+            } else if !unified
+                && crate::core_choices::nightly_matches(source, "_Console/Odyssey2")
+                && crate::core_choices::nightly_meets_minimum(source, Some(ODYSSEY2_MEDIA_BUILD))
+            {
+                // The newer core's BINROM selector treats ROM as XROM.
+                // Translate only from a known unified build; an old or
+                // undated explicit F1 still means normal cartridge mode.
+                ("f", "1", "2", &["rom"])
+            } else {
+                return Ok(Vec::new());
             }
         } else if acorn_media_family(stem) == Some("AcornAtom") {
             ("s", "1", "0", &["vhd"])
@@ -545,7 +588,9 @@ pub(crate) fn apply_with_reference(
         (None, Some(new)) => patches.push((rbf.range.end..rbf.range.end, format!("\n\t{new}"))),
         _ => {}
     }
-    patches.extend(core_file_slot_patches(text, path, core, &rbf.value)?);
+    patches.extend(core_file_slot_patches(
+        text, path, core, &rbf.value, reference,
+    )?);
     patches.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
     let mut result = text.to_owned();
     for (range, replacement) in patches {
@@ -554,13 +599,13 @@ pub(crate) fn apply_with_reference(
     Ok(result)
 }
 
-/// Main ignores this optional attribute. Degauss uses it only on generated
-/// Acorn favourites that must name an exact file to avoid a native collision.
-pub(crate) fn follow_acorn_build(text: &mut String, path: &Path) -> Result<()> {
+/// Main ignores this optional attribute. Degauss uses it for generated
+/// favourites that must name an exact file to avoid a native collision.
+pub(crate) fn follow_media_build(text: &mut String, path: &Path) -> Result<()> {
     let (rbf, _) = elements(text, path)?;
     text.insert_str(
         rbf.inner.start - 1,
-        &format!(r#" {FOLLOW_ACORN_BUILD}="1""#),
+        &format!(r#" {FOLLOW_MEDIA_BUILD}="1""#),
     );
     Ok(())
 }
@@ -610,8 +655,8 @@ fn recognized_family(
                 .unwrap_or("");
             same_core_identity(configured, actual)
         });
-    let generated_dated_acorn = rbf.follows_acorn_build
-        && undated_acorn_media_core(configured_stem)
+    let generated_dated_media_core = rbf.follows_media_build
+        && undated_media_core(configured_stem)
         && Path::new(&rbf.value)
             .file_name()
             .and_then(|name| name.to_str())
@@ -621,7 +666,7 @@ fn recognized_family(
             })
         && Path::new(&rbf.value).parent() == Path::new(&system.rbf).parent();
     let standard_match = (rbf.value.eq_ignore_ascii_case(&system.rbf)
-        || generated_dated_acorn
+        || generated_dated_media_core
         || rule_match
         || crate::core_choices::is_unstable_reference(system, &rbf.value))
         && match (
@@ -648,7 +693,7 @@ pub fn needs_conversion(path: &Path, core: &EffectiveCore) -> Result<bool> {
         return Ok(true);
     }
     Ok(
-        !core_file_slot_patches(&text, path, core, &rbf.value)?.is_empty()
+        !core_file_slot_patches(&text, path, core, &rbf.value, &core.rbf)?.is_empty()
             || match (setname, &core.setname_xml) {
                 (None, None) => false,
                 (Some(old), Some(new)) => text[old.range] != *new,
@@ -659,15 +704,63 @@ pub fn needs_conversion(path: &Path, core: &EffectiveCore) -> Result<bool> {
 
 /// Check the selected build only for media added after a core's first release.
 /// The same check applies to direct launches and persistent favourites.
+pub(crate) fn check_computer_media_launcher(
+    path: &Path,
+    reference: &str,
+    root: &Path,
+) -> Result<()> {
+    let stem = Path::new(reference)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    if !["Svi328", "Laser310", "Lynx48", "PC8001", "MSX"]
+        .iter()
+        .any(|name| {
+            same_core_identity(stem, name) || crate::core_choices::nightly_matches(stem, name)
+        })
+    {
+        return Ok(());
+    }
+    let resolved = crate::core_choices::standard_reference_after(reference, root, None)?
+        .ok_or_else(|| {
+            DegaussError::unsupported("launcher core", format!("{reference} is not installed"))
+        })?;
+    check_media_build(
+        &read_launcher(path)?,
+        path,
+        &EffectiveCore {
+            rbf: resolved,
+            setname_xml: None,
+        },
+    )
+}
+
 fn check_media_build(text: &str, path: &Path, core: &EffectiveCore) -> Result<()> {
     let stem = Path::new(&core.rbf)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("");
-    let (name, requirements): (&str, &[(&str, &[&str])]) = if same_core_identity(stem, "TK2000")
-        || crate::core_choices::nightly_matches(stem, "_Computer/TK2000")
-    {
+    let matches = |family| {
+        same_core_identity(stem, family) || crate::core_choices::nightly_matches(stem, family)
+    };
+    let (name, requirements): (&str, &[(&str, &[&str])]) = if matches("TK2000") {
         ("TK2000", &[("20261107", &["ct2"])])
+    } else if matches("Svi328") {
+        ("SV-328", &[("20261117", &["dsk"])])
+    } else if matches("Laser310") {
+        ("Laser 310", &[("20261118", &["dsk", "cas", "wav"])])
+    } else if matches("PC8001") {
+        ("PC-8001", &[("20261118", &["cas"])])
+    } else if matches("MSX") {
+        ("unified MSX", &[("20261118", &["dsk", "rom", "cas"])])
+    } else if matches("Odyssey2") {
+        ("Odyssey2", &[(ODYSSEY2_MEDIA_BUILD, &["bas", "wav"])])
+    } else if matches("Lynx48") {
+        ("Camputers Lynx", &[("20261118", &["ldf", "tzx", "wav"])])
+    } else if matches(SHARP_MZ_2500.0) || matches(SHARP_MZ_2500.1) {
+        ("Sharp MZ-2500 / MZ-2520", &[("20261113", &["hdm"])])
+    } else if matches(VIDEO_BRAIN.0) || matches(VIDEO_BRAIN.1) {
+        ("VideoBrain", &[("20261113", &["vbc"])])
     } else {
         match acorn_media_family(stem) {
             Some("AcornAtom") => ("Acorn Atom", &[("20261111", &["uef", "csw"])]),
@@ -676,13 +769,15 @@ fn check_media_build(text: &str, path: &Path, core: &EffectiveCore) -> Result<()
                 &[
                     ("20220211", &["uef"]),
                     ("20261111", &["cas", "rom", "adf", "adl"]),
+                    ("20261114", &["adm", "ssd", "dsd"]),
                 ],
             ),
             _ => return Ok(()),
         }
     };
     let too_old = |minimum| !crate::core_choices::nightly_meets_minimum(stem, Some(minimum));
-    if !requirements.iter().any(|&(minimum, _)| too_old(minimum)) {
+    let before_second_svi_drive = name == "SV-328" && too_old("20261118");
+    if !before_second_svi_drive && !requirements.iter().any(|&(minimum, _)| too_old(minimum)) {
         return Ok(());
     }
     let mut reader = Reader::from_str(text);
@@ -696,7 +791,8 @@ fn check_media_build(text: &str, path: &Path, core: &EffectiveCore) -> Result<()
             {
                 let mut file = None;
                 let mut file_transfer = false;
-                let mut cartridge_slot = false;
+                let mut mount = false;
+                let mut slot = None;
                 for attr in tag.attributes() {
                     let attr = attr.map_err(|e| {
                         DegaussError::malformed("core launcher", path, e.to_string())
@@ -706,13 +802,9 @@ fn check_media_build(text: &str, path: &Path, core: &EffectiveCore) -> Result<()
                         file = Some(attr);
                     } else if key.eq_ignore_ascii_case("type") {
                         file_transfer = attr.value.eq_ignore_ascii_case("f");
+                        mount = attr.value.eq_ignore_ascii_case("s");
                     } else if key.eq_ignore_ascii_case("index") {
-                        cartridge_slot = attr
-                            .value
-                            .trim()
-                            .parse::<u8>()
-                            .ok()
-                            .is_some_and(|index| matches!(index, 3 | 4));
+                        slot = attr.value.trim().parse::<u8>().ok();
                     }
                 }
                 let Some(file) = file else { continue };
@@ -723,10 +815,18 @@ fn check_media_build(text: &str, path: &Path, core: &EffectiveCore) -> Result<()
                 };
                 // Electron's .rom rule is for Plus 1 cartridges, not F0
                 // firmware in an explicit launcher for an older build.
-                if extension.eq_ignore_ascii_case("rom") && !(file_transfer && cartridge_slot) {
+                if name == "Acorn Electron"
+                    && extension.eq_ignore_ascii_case("rom")
+                    && !(file_transfer && matches!(slot, Some(3 | 4)))
+                {
                     continue;
                 }
                 for &(minimum, extensions) in requirements {
+                    let minimum = if before_second_svi_drive && mount && slot == Some(1) {
+                        "20261118"
+                    } else {
+                        minimum
+                    };
                     if too_old(minimum)
                         && extensions
                             .iter()
@@ -751,6 +851,35 @@ pub fn convert_favorite(path: &Path, core: &EffectiveCore) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn legacy_msx_rom_guard_does_not_inherit_the_electron_firmware_exception() {
+        let check = |rbf: &str, file: &str, slot: u8| {
+            super::check_media_build(
+                &format!(
+                    r#"<mistergamedescription><file type="f" index="{slot}" path="{file}"/></mistergamedescription>"#
+                ),
+                std::path::Path::new("Game.mgl"),
+                &super::EffectiveCore {
+                    rbf: rbf.into(),
+                    setname_xml: None,
+                },
+            )
+        };
+        for old in [
+            "_Computer/MSX_20260603",
+            "_Unstable/MSX_unstable_20260603_abcd",
+        ] {
+            for slot in [0, 3, 4] {
+                assert!(check(old, "Game.rom", slot)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("20261118"));
+            }
+        }
+        assert!(check("_Computer/MSX_20261118", "Game.rom", 3).is_ok());
+        assert!(check("_Computer/AcornElectron_20241111", "Firmware.rom", 0).is_ok());
+        assert!(check("_Computer/AcornElectron_20241111", "Game.rom", 3).is_err());
+    }
     #[test]
     fn sharp_mz_profiles_recognise_standard_and_unstable_build_dates() {
         let text = "<mistergamedescription><rbf>_Computer/SharpMZ</rbf><file type=\"f\" index=\"1\" path=\"Game &amp; One.mzf\"/><file type=\"f\" index=\"1\" path=\"Game & Two.mzf\"/><file type=\"s\" index=\"3\" path=\"Game.mzf\"/></mistergamedescription>";

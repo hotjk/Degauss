@@ -1,6 +1,7 @@
 //! Optional, frontend-owned web access. No worker survives the frontend.
 pub mod api;
 mod auth;
+pub(crate) use auth::random_token;
 pub mod library;
 mod server;
 pub mod upload;
@@ -161,6 +162,19 @@ pub fn install_password(directory: &Path, prepared: &str) -> Result<(), String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_explicit_null_clears_a_game_version() {
+        let mut request = serde_json::json!({
+            "action":"game-core-version","revision":"1","system":"NES","game":"game-id"
+        });
+        assert!(serde_json::from_value::<api::Command>(request.clone()).is_err());
+        request["version"] = serde_json::Value::Null;
+        assert!(matches!(
+            serde_json::from_value(request),
+            Ok(api::Command::GameCoreVersion { version: None, .. })
+        ));
+    }
 
     #[test]
     fn old_settings_default_to_no_listener_and_urls_match_protocol_and_port() {
